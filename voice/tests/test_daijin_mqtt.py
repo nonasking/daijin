@@ -405,6 +405,63 @@ class SentenceSplitTest(unittest.TestCase):
                 self.assertEqual(split_stream(deltas), ["칩 온도 45.3도, 실내 24.0도야.", "괜찮아."])
 
 
+def _deltas(texts):
+    return [json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": t}}})
+            for t in texts]
+
+_STOP = json.dumps({"type": "stream_event", "event": {"type": "content_block_stop"}})
+
+def spoken(deltas):
+    """What the real stream reader (_read_turn) yields for one text block made of these deltas."""
+    return list(dm._read_turn(iter(_deltas(deltas) + [_STOP]), dm._new_state()))
+
+
+class AsideTest(unittest.TestCase):
+    """A note the model writes to itself at the head of its reply (an italic paragraph) is not spoken. Seen on the server 2026-12-02."""
+
+    NOTE = '_Check: "그것" is ambiguous here. Respond: acknowledge, then ask which one. Keep short._'
+    ANSWER = "그 말이 마음에 남아. 어느 쪽을 말한 거야?"
+
+    def test_a_note_before_the_answer_is_dropped_at_any_delta_size(self):
+        text = self.NOTE + "\n\n" + self.ANSWER
+        for size in (1, 2, 3, 7, 40, 1000):
+            with self.subTest(delta=size):
+                deltas = [text[i:i + size] for i in range(0, len(text), size)]
+                self.assertEqual(spoken(deltas), ["그 말이 마음에 남아.", "어느 쪽을 말한 거야?"])
+
+    def test_an_asterisk_note_and_a_single_newline_are_the_same_thing(self):
+        self.assertEqual(spoken(["*Keep it short. No advice.*\n" + self.ANSWER]),
+                         ["그 말이 마음에 남아.", "어느 쪽을 말한 거야?"])
+
+    def test_a_note_with_no_answer_after_it_is_dropped_when_it_has_no_korean(self):
+        self.assertEqual(spoken(["_Need to look this up first._"]), [])
+
+    def test_a_korean_italic_line_followed_by_an_answer_is_a_note_too(self):
+        self.assertEqual(spoken(["_잠깐 생각한다_\n\n" + self.ANSWER]),
+                         ["그 말이 마음에 남아.", "어느 쪽을 말한 거야?"])
+
+    def test_ordinary_speech_is_untouched(self):
+        self.assertEqual(spoken(["_정말?_ 그건 몰랐어."]), ["정말?", "그건 몰랐어."])      # emphasis inside a line: the marks go, the words stay
+        self.assertEqual(spoken(["_그렇구나_"]), ["그렇구나"])                          # a whole reply in italics is still the reply
+        self.assertEqual(spoken(["**중요해** 꼭 기억해."]), ["중요해 꼭 기억해."])
+        self.assertEqual(spoken(["* 하나야. 둘이야."]), ["하나야.", "둘이야."])
+        self.assertEqual(spoken(["응, snake_case 라고 불러.\n다음 줄이야."]), ["응, snakecase 라고 불러.", "다음 줄이야."])     # the symbol filter takes the underscore, as before
+
+    def test_an_italic_mark_that_never_closes_does_not_hold_the_speech_back(self):
+        self.assertEqual(spoken(["_열기만 했어. 첫 문단이야.\n\n", "둘째 문단이야."]),
+                         ["열기만 했어.", "첫 문단이야.", "둘째 문단이야."])
+        long = "_" + "가나다라 마바사. " * 200
+        got = []
+        for sent in dm._read_turn(iter(_deltas([long[:1300]])), dm._new_state()):
+            got.append(sent)
+        self.assertTrue(got and got[0] == "가나다라 마바사.")
+
+    def test_each_text_block_is_looked_at_afresh(self):
+        # A note can open the second text block too (after a tool call).
+        lines = _deltas(["찾아볼게."]) + [_STOP] + _deltas(["_Found it. Summarise in one line._\n\n", "찾았어. 내일은 맑대."]) + [_STOP]
+        self.assertEqual(list(dm._read_turn(iter(lines), dm._new_state())), ["찾아볼게.", "찾았어.", "내일은 맑대."])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
