@@ -866,7 +866,7 @@ class TestTwoMinds(DbCase):
         self.assertEqual(list(dm.local_think("안녕", {})), ["응."])
         self.assertEqual(got["tools"], []); self.assertIn("너는 아스타야", got["system"])
         out = []
-        for mod, name, fn in ((dm, "tts_stream", lambda s: iter([b"WORD"])), (dm, "publish_pcm_stream", lambda c, it: out.extend(it) or 1)):
+        for mod, name, fn in ((dm, "tts_stream", lambda s, *a: iter([b"WORD"])), (dm, "publish_pcm_stream", lambda c, it: out.extend(it) or 1)):
             orig = getattr(mod, name); setattr(mod, name, fn); self.addCleanup(setattr, mod, name, orig)
         setattr(dm, "speak_stream", self._real_speak)
         dm.speak_stream(self.c, iter(["했어.", "끝."]), time.monotonic(), None, lead=dm.CHIME)

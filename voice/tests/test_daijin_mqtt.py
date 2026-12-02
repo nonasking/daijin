@@ -819,6 +819,62 @@ class TestTtsFallback(unittest.TestCase):
         self.assertEqual(list(dm.tts_stream("안녕")), [])
 
 
+class TestPace(unittest.TestCase):
+    """Asta picks how fast it speaks with a mark at the head of a sentence. The mark is never spoken."""
+
+    def test_a_mark_is_taken_off_and_sets_the_pace(self):
+        self.assertEqual(dm.take_pace("(천천히) 그랬구나."), ("그랬구나.", dm.PACE["천천히"]))
+        self.assertEqual(dm.take_pace("(아주 천천히)\n\n그랬구나."), ("그랬구나.", dm.PACE["아주 천천히"]))
+        self.assertEqual(dm.take_pace("( 아주빠르게 )좋아!"), ("좋아!", dm.PACE["아주 빠르게"]))
+        self.assertEqual(dm.take_pace("(느리게) 응."), ("응.", dm.PACE["천천히"]))          # other words for the same thing
+        self.assertEqual(dm.take_pace("(빨리) 응."), ("응.", dm.PACE["빠르게"]))
+        self.assertEqual(dm.take_pace("(보통) 응.", 0.75), ("응.", 1.0))
+        self.assertEqual(dm.take_pace("(천천히)"), ("", dm.PACE["천천히"]))                # a mark on its own
+
+    def test_no_mark_keeps_the_pace_and_the_words(self):
+        self.assertEqual(dm.take_pace("그랬구나.", 0.87), ("그랬구나.", 0.87))
+        self.assertEqual(dm.take_pace("천천히 말할게. (웃음) 빠르게는 못 해."), ("천천히 말할게. (웃음) 빠르게는 못 해.", 1.0))
+        self.assertEqual(dm.take_pace(dm.QUIET_MARK), (dm.QUIET_MARK, 1.0))               # the stay-quiet mark is not a pace mark
+
+    def _speak(self, sentences, engines=("supertonic",), secrets=None):
+        said = []
+        def paced(text, speed=None):
+            said.append((text, speed)); yield b"\x01\x00"
+        def plain(text):
+            said.append((text, "plain")); yield b"\x01\x00"
+        table = {"supertonic": paced, "edge": plain}
+        for name, val in (("_TTS_ENGINES", table), ("_tts_order", lambda: list(engines)), ("sec", lambda k: (secrets or {}).get(k, "")),
+                          ("publish_pcm_stream", lambda c, it: len(list(it)))):
+            orig = getattr(dm, name); setattr(dm, name, val); self.addCleanup(setattr, dm, name, orig)
+        client = types.SimpleNamespace(published=[]); client.publish = lambda *a, **k: client.published.append(a)
+        dm.speak_stream(client, iter(sentences), time.monotonic())
+        return said, client.published
+
+    def test_the_pace_holds_until_the_reply_ends_and_the_text_out_has_no_marks(self):
+        said, published = self._speak(["응.", "(천천히) 그랬구나.", "힘들었겠다.", "(보통) 밥은 먹었어?"])
+        slow = dm.SPEED_DEFAULT * dm.PACE["천천히"]
+        self.assertEqual(said, [("응.", None), ("그랬구나.", slow), ("힘들었겠다.", slow), ("밥은 먹었어?", None)])
+        self.assertEqual(published[-1], (dm.T_TXT_OUT, "응. 그랬구나. 힘들었겠다. 밥은 먹었어?"))
+
+    def test_each_reply_starts_at_the_normal_pace(self):
+        self._speak(["(빠르게) 가자!"])
+        said, _ = self._speak(["응."])
+        self.assertEqual(said, [("응.", None)])
+
+    def test_the_base_speed_comes_from_secrets_and_the_mark_multiplies_it(self):
+        said, _ = self._speak(["(빠르게) 가자!"], secrets={"TTS_SPEED": "0.9"})
+        self.assertAlmostEqual(said[0][1], 0.9 * dm.PACE["빠르게"])
+
+    def test_an_engine_that_takes_no_speed_still_loses_the_mark(self):
+        said, _ = self._speak(["(천천히) 그랬구나."], engines=("edge",))
+        self.assertEqual(said, [("그랬구나.", "plain")])
+
+    def test_a_mark_survives_the_stream_reader(self):
+        # The mark has no sentence terminator, so it stays attached to the sentence it opens.
+        self.assertEqual(spoken(["(천천히) 그랬구나. 힘들었겠다."]), ["(천천히) 그랬구나.", "힘들었겠다."])
+        self.assertEqual(spoken(["(천천히)\n\n그랬구나."]), ["(천천히)\n\n그랬구나."])
+
+
 class TestFleetWatch(unittest.TestCase):
     """fleet_watch state transitions: what gets spoken, and what stays quiet."""
 
