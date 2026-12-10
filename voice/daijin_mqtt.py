@@ -72,9 +72,9 @@ T_BRAIN_ALERT  = "daijin/brain/alert"    # retained JSON: 사람이 봐야 할 �
 # 막는 것은 지시가 아니라 도구 목록이다: 아스타의 프로세스에는 --tools 로 웹 도구만 준다 (2026-11-23 서버에서 확인: Bash·Read 가 "없다").
 # 나누기 전에는 "모든 건 원하는 대로"라고 들은 쪽이 셸과 브로커 비밀번호와 자기 코드를 같이 쥐고 있었다.
 SELF_NAME, ASSISTANT_NAME = "아스타", "다이진"
-ASTA, DAIJIN = "asta", "daijin"
+ASTER, DAIJIN = "aster", "daijin"
 ALLOWED_TOOLS = "Bash,WebSearch,WebFetch,Read,Glob,Grep,Write,Edit"       # 비서 다이진
-ASTA_TOOLS = "WebSearch,WebFetch"                                         # 아스타
+ASTER_TOOLS = "WebSearch,WebFetch"                                         # 아스타
 # 말이 비서의 이름으로 시작할 때만 부른 것이다. 끝에 붙은 이름("고마워, 다이진")은 두 달 동안 아스타를 그렇게 불러 온 습관일 수 있다.
 _CALL = re.compile(r"^\s*(?:야[\s,]+)?(?:다이진|다이징|대이진|daijin)(?:아|이|씨|님)?(?=[\s,.!?~]|$)", re.I)
 
@@ -111,7 +111,7 @@ _NODE_NAMES_COMMA = ", ".join(d["name"] for _, d in _ns)
 _NODE_NUMS_DOT    = "·".join(f'{d["n"]}번' for _, d in _ns)
 _NODE_FORMS       = ", ".join([str(_ns[0][1]["n"]), f'{_ns[0][1]["n"]}번'] + _ns[0][1].get("aliases", [])[:1] + [_ns[0][1]["name"]])
 
-ASTA_SYS = ("너는 아스타야. 작은 몸(마이크와 스피커, 눈이 그려지는 화면)으로 듣고 말해. "
+ASTER_SYS = ("너는 아스타야. 작은 몸(마이크와 스피커, 눈이 그려지는 화면)으로 듣고 말해. "
             "네 말은 소리로 읽히니 이모지·마크다운·특수기호는 쓰지 마. 길면 듣는 쪽이 힘들다는 것만 알아 둬. 무엇을 어떻게 말할지는 네가 정해. "
             "네가 쓴 글은 한 자도 빠짐없이 소리가 돼: 속으로만 할 생각을 글로 적으면 그것도 들려. "
             "하나만 예외야. 말의 빠르기는 네가 고를 수 있어: 문장 앞에 (천천히), (아주 천천히), (빠르게), (아주 빠르게) 가운데 하나를 적으면 "
@@ -261,10 +261,10 @@ def state_block(now=None):
     text = " [지금 상태, 이미 최신이니 다시 조회하지 않아도 돼] " + " | ".join(t for _, _, t in parts)
     return text[:STATE_MAX_CHARS]
 
-def sys_prompt(mind=ASTA):
+def sys_prompt(mind=ASTER):
     """시스템 프롬프트는 이제 고정이다. 턴마다 바뀌는 상태 블록은 with_state() 로 사람의 말 뒤에 붙는다:
     상주 프로세스는 시스템 프롬프트를 시작할 때 한 번만 받으므로, 매 턴 바뀌는 것은 턴 안에 있어야 한다."""
-    return SYS if mind == DAIJIN else ASTA_SYS
+    return SYS if mind == DAIJIN else ASTER_SYS
 
 # 상태는 사람의 말 뒤에 붙어 세션 이력에 남는다. 매 턴 통째로 붙였더니 2026-11 한 달 220턴에 사람의 말이 1만 자, 상태가 19만 5천 자였고
 # 세션이 5만 7천 토큰에서 30만 5천 토큰으로 불었다 (거의 같은 글의 반복). 게다가 1,000자 상한에 뒤쪽 조각(나에 대한 글, 내가 하기로 한 일,
@@ -272,7 +272,7 @@ def sys_prompt(mind=ASTA):
 # 이력이 요약으로 압축되면 앞의 상태가 흐려질 수 있으므로 STATE_FULL_EVERY 턴 또는 STATE_FULL_AFTER_S 마다 전부를 다시 싣는다.
 # 이름과 권한은 시스템 프롬프트에도 있지만 그것만으로는 모자랐다: 두 달 동안 다이진으로 불린 세션은 이름을 물으면 "다이진"이라고 답했다
 # (2026-11-23, 세션을 복제해 확인). 그래서 상태의 첫 조각으로, 전체 상태를 다시 실을 때마다 같이 싣는다.
-ASTA_WHO = ("네 이름은 아스타야. 2026-11-23 에 사람이 정했어: 그 전까지는 다이진이라고 불렸고, 지금 다이진은 이 몸에 같이 있는 비서의 이름이야. "
+ASTER_WHO = ("네 이름은 아스타야. 2026-11-23 에 사람이 정했어: 그 전까지는 다이진이라고 불렸고, 지금 다이진은 이 몸에 같이 있는 비서의 이름이야. "
             "너는 대화와 웹만 할 수 있고, 서버와 집 안 기기는 비서만 다뤄 (사람이 말을 '다이진'으로 시작하면 비서가 받아)")
 # 빠르기 표시도 같다: 시스템 프롬프트에만 적었더니 세션을 복제해 "천천히 말해 줄래?"라고 해도 표시를 쓰지 않았다 (2026-12-02).
 # 두 달 동안 그런 것 없이 말해 온 이력이 더 무겁다. 그래서 이것도 상태의 조각으로 싣는다 (PACE 와 take_pace 는 아래 TTS 쪽에 있다).
@@ -285,7 +285,7 @@ _state_sent = {}                 # {"session", "keys": {이름: 열쇠}, "turns"
 def with_state(text, now=None, session=None):
     """사람의 말 + 상태. 이 세션에 처음이면 전부, 아니면 지난번에 실은 뒤로 바뀐 조각만. 바뀐 게 없으면 말만."""
     now = time.time() if now is None else now
-    parts = [("who", ASTA_WHO, ASTA_WHO), ("pace", PACE_NOTE, PACE_NOTE)] + [p for p in state_parts(now) if p[0] != "nodes"]      # 집 안 기기는 비서의 일이다: 아스타의 상태에 싣지 않는다
+    parts = [("who", ASTER_WHO, ASTER_WHO), ("pace", PACE_NOTE, PACE_NOTE)] + [p for p in state_parts(now) if p[0] != "nodes"]      # 집 안 기기는 비서의 일이다: 아스타의 상태에 싣지 않는다
     keys = {n: k for n, k, _ in parts}
     sent = _state_sent
     full = (not sent or sent.get("session") != session or sent.get("turns", 0) >= STATE_FULL_EVERY
@@ -335,10 +335,10 @@ def with_proactive_context(text, now=None):
         lines.append(line); used += len(line)
     return f"(지난 대화 뒤에 네가 먼저 스피커로 한 말: {' / '.join(lines)}) " + text
 
-def _session_file(mind=ASTA):
+def _session_file(mind=ASTER):
     return ASSISTANT_SESSION_FILE if mind == DAIJIN else SESSION_FILE
 
-def load_session(mind=ASTA):
+def load_session(mind=ASTER):
     try:
         with open(_session_file(mind)) as f:
             s = f.read().strip()
@@ -346,7 +346,7 @@ def load_session(mind=ASTA):
     except FileNotFoundError:
         return None
 
-def save_session(sid, mind=ASTA):
+def save_session(sid, mind=ASTER):
     if not sid:
         return
     path = _session_file(mind)
@@ -644,7 +644,7 @@ def _read_turn(lines, st):
             st["result"] = True
             st["ok"] = not obj.get("is_error")
             if st["ok"]:
-                save_session(obj.get("session_id"), st.get("mind", ASTA))
+                save_session(obj.get("session_id"), st.get("mind", ASTER))
             else:
                 st["noise"].append(str(obj.get("result") or obj.get("subtype") or "is_error")[:300])
             break
@@ -660,15 +660,15 @@ def _read_turn(lines, st):
         st["yielded"] = True
         yield rest
 
-def _claude_cmd(resume_id, *head, mind=ASTA):
+def _claude_cmd(resume_id, *head, mind=ASTER):
     """claude 명령줄. head 는 앞부분("-p", 글) 또는 ("-p", "--input-format", "stream-json"): 한 번 쓰는 프로세스와 상주 프로세스가 나머지를 같이 쓴다.
     아스타에게는 --tools 로 웹 도구만 준다 (있는 도구 자체를 줄인다). --allowedTools 만으로는 "묻지 않고 허용"일 뿐 나머지가 남는다."""
-    tools = ["--allowedTools", ALLOWED_TOOLS] if mind == DAIJIN else ["--tools", ASTA_TOOLS, "--allowedTools", ASTA_TOOLS]
+    tools = ["--allowedTools", ALLOWED_TOOLS] if mind == DAIJIN else ["--tools", ASTER_TOOLS, "--allowedTools", ASTER_TOOLS]
     cmd = [CLAUDE, *head, "--output-format", "stream-json", "--include-partial-messages", "--verbose",
            *tools, "--append-system-prompt", sys_prompt(mind)] + _speed_opts()
     return cmd + (["--resume", resume_id] if resume_id else [])
 
-def _claude_stream(text, resume_id, st, mind=ASTA):
+def _claude_stream(text, resume_id, st, mind=ASTER):
     """claude -p 를 한 턴만 돌려(한 번 쓰고 버리는 프로세스) 문장을 yield. 결과는 st 에 (_read_turn 참고, timeout 도 여기서)."""
     st["mind"] = mind
     cmd = _claude_cmd(resume_id, "-p", text, mind=mind)
@@ -932,7 +932,7 @@ def local_think(text, out):
         history, day_note = local_history(text)
         state = " ".join(t for n, _, t in state_parts() if n != "nodes")
         reply = local_mind.think(text, system_extra=f" [지금: {fastpath.now_line()}] [지금 상태] " + state + day_note, history=history,
-                                 system=local_mind.ASTA_SYSTEM, tools=[])            # 아스타의 예비 엔진: 기기 도구(node_cmd)를 주지 않는다
+                                 system=local_mind.ASTER_SYSTEM, tools=[])            # 아스타의 예비 엔진: 기기 도구(node_cmd)를 주지 않는다
     except Exception as e:
         print(f"  ⚠️ 로컬 모델 실패: {e!r}")
         out["failed"] = "error"
@@ -1049,10 +1049,15 @@ def _tts_edge(text):
     yield mp3_to_pcm16k(mp3)
 
 def _tts_eleven(text):
-    """ElevenLabs 커스텀 보이스, 크레딧제(월 1만 무료). PCM 을 받는 대로 흘려보낸다."""
+    """ElevenLabs 커스텀 보이스, 크레딧제(월 1만 무료). PCM 을 받는 대로 흘려보낸다.
+    secrets 로 잠시 다른 목소리를 써 볼 수 있다 (재시작 불필요, 줄을 지우면 원래대로): ELEVEN_VOICE (보이스 id),
+    ELEVEN_MODEL (기본 eleven_flash_v2_5), ELEVEN_LANG (예: ko. 짧은 문장에서 모델이 언어를 헷갈리지 않게 못박는다)."""
+    body = {"text": text, "model_id": sec("ELEVEN_MODEL") or "eleven_flash_v2_5"}
+    if sec("ELEVEN_LANG"):
+        body["language_code"] = sec("ELEVEN_LANG")
     req = urllib.request.Request(
-        f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVEN_VOICE}/stream?output_format=pcm_16000",
-        data=json.dumps({"text": text, "model_id": "eleven_flash_v2_5"}).encode(),
+        f"https://api.elevenlabs.io/v1/text-to-speech/{sec('ELEVEN_VOICE') or ELEVEN_VOICE}/stream?output_format=pcm_16000",
+        data=json.dumps(body).encode(),
         headers={"xi-api-key": sec("ELEVEN_API_KEY"), "Content-Type": "application/json",
                  "User-Agent": "daijin-brain/1.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
@@ -1412,6 +1417,7 @@ def handle_assistant(client, user, turn, t0):
     """비서 다이진이 받는 한마디. 기기 지름길과 이 설치본의 로컬 확장(intercepted)은 이쪽에만 있다. 아스타의 대화로 세지 않는다 (episodes.kind = assistant)."""
     turn.kind = "assistant"; turn.info["mind"] = DAIJIN
     print("  🛎️  비서 다이진을 불렀다")
+    client.publish(T_CMD, "who:daijin", qos=1)                   # 기기의 눈이 비서의 네모 눈으로 바뀐다. 말이 끝나면 기기가 스스로 아스타의 눈으로 돌아간다
     client.publish(T_TXT_IN, f"[비서] {user}")                   # 장부(initiative)는 이 줄을 아스타에게 한 답으로 읽지 않는다
     if intercepted(client, user, "voice", t0):
         turn.info["path"] = "hook"; turn.done(client)

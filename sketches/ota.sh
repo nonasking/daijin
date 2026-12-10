@@ -4,6 +4,7 @@
 #       bash sketches/ota.sh dev2 --build-only                           빌드와 해시만 (서버·보드는 건드리지 않는다)
 #       EXTRA_FLAGS=-DBROKER_TEST_CLOUD_DOWN bash sketches/ota.sh daijin  시험 빌드 (flash-node.sh 와 같다). 클라우드에 못 붙는 이 빌드는
 #                                                                         5분 뒤 스스로 예전 펌웨어로 돌아가야 한다 (ota.h 의 되돌리기 확인용)
+# 올리기 전에 단위 시험을 스스로 돌린다 (preflight.sh --quick). 다른 스케치의 빌드와 플래시 여유까지 보려면 먼저 bash sketches/preflight.sh
 # 전제: 보드에 OTA 가 든 펌웨어(ota.h)가 한 번은 USB 로 올라가 있어야 한다. 그 뒤로는 이 스크립트만.
 #       맥 secrets.local.txt 에 FW_TOKEN(voice/ota/install-server.sh 가 준 값), SELF_SYNC_FROM(user@host), MQTT_CLOUD_HOST(=도메인).
 # 보드 쪽: ota.h 가 HTTPS 로 받아 SHA-256 을 맞춰 보고 다른 슬롯에 써서 재부팅한다. 해시가 다르면 버리고 예전 펌웨어 그대로 돈다.
@@ -27,6 +28,7 @@ case "$TARGET" in
   *) echo "대상은 dev1|dev2|daijin"; exit 1 ;;
 esac
 
+[ -n "${SKIP_PREFLIGHT:-}" ] || bash "$HERE/preflight.sh" --quick || { echo "중단: 단위 시험이 깨졌다 (건너뛰려면 SKIP_PREFLIGHT=1)"; exit 1; }
 echo "빌드 $SKETCH ($TARGET, fw $FWV)"
 arduino-cli compile --fqbn esp32:esp32:esp32s3 "${OPTS[@]}" --build-property "compiler.cpp.extra_flags=$FLAGS" \
   --output-dir "$OUT" "$HERE/$SKETCH" 2>&1 | grep -E "스케치는|error" || true

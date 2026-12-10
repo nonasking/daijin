@@ -820,7 +820,7 @@ class TestTtsFallback(unittest.TestCase):
 
 
 class TestPace(unittest.TestCase):
-    """Asta picks how fast it speaks with a mark at the head of a sentence. The mark is never spoken."""
+    """Aster picks how fast it speaks with a mark at the head of a sentence. The mark is never spoken."""
 
     def test_a_mark_is_taken_off_and_sets_the_pace(self):
         self.assertEqual(dm.take_pace("(천천히) 그랬구나."), ("그랬구나.", dm.PACE["천천히"]))
@@ -1272,3 +1272,56 @@ class TestClipReassembly(unittest.TestCase):
         out = self._feed(self.Msg(9, 0, False, b"aa"), self.Msg(9, 2, False, b"cc"), self.Msg(9, 3, True, b"dd"))
         self.assertEqual(dm._clipq.get_nowait(), ("pcm", b"aaccdd"))
         self.assertIn("클립 9: 청크 1개 유실 (seq 1)", out)
+
+
+class TestAssistantEyes(unittest.TestCase):
+    """비서가 한마디를 받으면 기기에 who:daijin 이 먼저 간다 (눈 모양이 바뀐다). 아스타의 말에는 가지 않는다: 기기의 기본이 아스타다."""
+    def test_who_goes_out_before_anything_else(self):
+        sent = []
+        class Client:
+            def publish(self, topic, payload=None, qos=0, retain=False, **kw): sent.append((topic, payload))
+        class Turn:
+            kind = ""; info = {}
+            def done(self, client): pass
+        saved = dm.intercepted, dm.speak_stream, dm.try_fastpath, dm.assistant_stream
+        dm.intercepted = lambda *a, **k: False
+        dm.speak_stream = lambda *a, **k: sent.append(("speak", None))
+        dm.try_fastpath = lambda *a, **k: None
+        dm.assistant_stream = lambda text: iter(())
+        try:
+            dm.handle_assistant(Client(), "다이진, 불 꺼 줘", Turn(), 0.0)
+        finally:
+            dm.intercepted, dm.speak_stream, dm.try_fastpath, dm.assistant_stream = saved
+        self.assertEqual(sent[0], (dm.T_CMD, "who:daijin"))
+        self.assertEqual(sent[-1][0], "speak")
+
+
+class TestElevenVoiceOverride(unittest.TestCase):
+    """secrets 의 ELEVEN_VOICE, ELEVEN_MODEL, ELEVEN_LANG 으로 잠시 다른 목소리를 쓴다. 없으면 예전 요청 그대로다."""
+    def ask(self, secrets):
+        seen = {}
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n): return b""
+        def urlopen(req, timeout=None):
+            seen["url"], seen["body"] = req.full_url, json.loads(req.data)
+            return Resp()
+        saved = dm.sec, dm.urllib.request.urlopen
+        dm.sec = lambda k: secrets.get(k, "")
+        dm.urllib.request.urlopen = urlopen
+        try:
+            list(dm._tts_eleven("안녕"))
+        finally:
+            dm.sec, dm.urllib.request.urlopen = saved
+        return seen
+
+    def test_without_overrides_the_request_is_the_old_one(self):
+        seen = self.ask({"ELEVEN_API_KEY": "k"})
+        self.assertIn(f"/text-to-speech/{dm.ELEVEN_VOICE}/stream", seen["url"])
+        self.assertEqual(seen["body"], {"text": "안녕", "model_id": "eleven_flash_v2_5"})
+
+    def test_voice_model_and_language_come_from_secrets(self):
+        seen = self.ask({"ELEVEN_API_KEY": "k", "ELEVEN_VOICE": "abc", "ELEVEN_MODEL": "eleven_turbo_v2_5", "ELEVEN_LANG": "ko"})
+        self.assertIn("/text-to-speech/abc/stream", seen["url"])
+        self.assertEqual(seen["body"], {"text": "안녕", "model_id": "eleven_turbo_v2_5", "language_code": "ko"})

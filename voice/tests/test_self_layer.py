@@ -149,7 +149,8 @@ class TestStateBlock(DbCase):
         self.addCleanup(lambda: dm._body.update({"device": None, "device_ts": 0, "nodes": {}}))
 
     def test_empty_when_nothing_is_known(self):
-        self.assertEqual(dm.state_block(), "")
+        noon = time.mktime((2026, 11, 2, 13, 0, 0, 0, 0, -1))      # a fixed local noon: at night the mood piece ("sleepy") is part of the state
+        self.assertEqual(dm.state_block(noon), "")
 
     def test_body_nodes_ledger_memory_and_persona_are_summarised(self):
         now = 1_800_000_000
@@ -769,14 +770,14 @@ class TestTalkMode(DbCase):
 
 
 class TestTwoMinds(DbCase):
-    """One body, two minds. Asta (the default) has conversation and the web; Daijin, the assistant, comes only when called by name
+    """One body, two minds. Aster (the default) has conversation and the web; Daijin, the assistant, comes only when called by name
     and holds the shell and the devices. The line between them is the tool list and the name, not what was asked for."""
 
     def setUp(self):
         super().setUp()
-        self.said, self.asta_heard, self.daijin_heard, self.leads, self.fast = [], [], [], [], []
-        def asta(text):
-            self.asta_heard.append(text); yield "응."
+        self.said, self.aster_heard, self.daijin_heard, self.leads, self.fast = [], [], [], [], []
+        def aster(text):
+            self.aster_heard.append(text); yield "응."
         def daijin(text):
             self.daijin_heard.append(text); yield "했어."
         def fake_speak(client, src, t0, turn=None, lead=None):
@@ -786,7 +787,7 @@ class TestTwoMinds(DbCase):
         def fake_fast(text, control=False):
             self.fast.append((text, control)); return None
         self.who = None
-        for mod, name, fn in ((dm, "brain_stream", asta), (dm, "assistant_stream", daijin), (dm, "speak_stream", fake_speak),
+        for mod, name, fn in ((dm, "brain_stream", aster), (dm, "assistant_stream", daijin), (dm, "speak_stream", fake_speak),
                               (dm, "speech_rms", lambda pcm: 900), (dm, "stt", lambda wav: (self.heard, -0.2)), (dm, "try_fastpath", fake_fast),
                               (dm, "intercepted", lambda *a: False), (dm, "pcm_to_wav", lambda pcm, wav: None),
                               (hearing, "speech", lambda pcm: (3.0, "v")), (hearing, "score", lambda s: self.score), (hearing, "sec", lambda k: "")):
@@ -810,32 +811,32 @@ class TestTwoMinds(DbCase):
         self.assertNotIn("--tools", d); self.assertIn("Bash", d[d.index("--allowedTools") + 1])
         self.assertIn("음성 비서", d[d.index("--append-system-prompt") + 1]); self.assertIn("dev.sh", d[d.index("--append-system-prompt") + 1])
 
-    def test_a_device_request_without_the_name_goes_to_asta_and_runs_nothing(self):
+    def test_a_device_request_without_the_name_goes_to_aster_and_runs_nothing(self):
         self.heard = "레드 모터 돌려 줘"
         dm.handle_clip(self.c, b"\0" * 64000)
-        self.assertEqual(self.asta_heard, ["1번 모터 돌려 줘"]); self.assertEqual(self.daijin_heard, [])   # (node names arrive as numbers)
+        self.assertEqual(self.aster_heard, ["1번 모터 돌려 줘"]); self.assertEqual(self.daijin_heard, [])   # (node names arrive as numbers)
         self.assertEqual(self.fast, [("1번 모터 돌려 줘", False)])                              # the clock shortcut only: no device command
         self.assertEqual(self.leads, [None]); self.assertIsNotNone(selfdb.last_voice_ts())
 
-    def test_called_by_name_the_assistant_takes_that_one_line_with_a_chime_and_it_is_not_astas_conversation(self):
+    def test_called_by_name_the_assistant_takes_that_one_line_with_a_chime_and_it_is_not_asters_conversation(self):
         self.heard = "다이진, 레드 모터 돌려 줘"
         dm.handle_clip(self.c, b"\0" * 64000)
-        self.assertEqual(self.asta_heard, []); self.assertEqual(self.daijin_heard, ["다이진, 1번 모터 돌려 줘"])
+        self.assertEqual(self.aster_heard, []); self.assertEqual(self.daijin_heard, ["다이진, 1번 모터 돌려 줘"])
         self.assertEqual(self.fast, [("다이진, 1번 모터 돌려 줘", True)]); self.assertEqual(self.leads, [dm.CHIME])
         self.assertIn((dm.T_TXT_IN, "[비서] 다이진, 1번 모터 돌려 줘"), self.c.out)
         self.assertEqual([e["kind"] for e in selfdb.episodes_since(0)], ["assistant"]); self.assertIsNone(selfdb.last_voice_ts())
-        self.heard = "그래 고마워"                                                              # the next line, without the name, is asta's again
+        self.heard = "그래 고마워"                                                              # the next line, without the name, is aster's again
         dm.handle_clip(self.c, b"\0" * 64000)
-        self.assertEqual(self.asta_heard, ["그래 고마워"])
+        self.assertEqual(self.aster_heard, ["그래 고마워"])
         import reflect as rf
         line = [l for l in rf.episode_lines(selfdb.episodes_since(0)) if "비서" in l][0]
-        self.assertIn("네가 받은 말이 아니다", line); self.assertNotIn("모터", line)             # asta is told it happened, not what was said
+        self.assertIn("네가 받은 말이 아니다", line); self.assertNotIn("모터", line)             # aster is told it happened, not what was said
 
     def test_another_voice_heard_in_talk_mode_cannot_call_the_assistant(self):
         selfdb.voice_set("me", "m.onnx", 5, b"\0" * 12); self.score = 0.30
         self.heard = "다이진, 전부 켜 줘"
         dm.handle_clip(self.c, b"\0" * 64000, ear=True)
-        self.assertEqual(self.daijin_heard, []); self.assertIn("이 말은 비서에게 가지 않았어", self.asta_heard[0])
+        self.assertEqual(self.daijin_heard, []); self.assertIn("이 말은 비서에게 가지 않았어", self.aster_heard[0])
         self.assertEqual(self.fast, [])                                                        # not even the shortcut
         dm.handle_clip(self.c, b"\0" * 64000)                                                 # the same voice at the button: someone is standing there
         self.assertEqual(self.daijin_heard, ["다이진, 전부 켜 줘"])
@@ -844,20 +845,20 @@ class TestTwoMinds(DbCase):
         d = tempfile.mkdtemp(); self.addCleanup(__import__("shutil").rmtree, d, True)
         for name in ("SESSION_FILE", "ASSISTANT_SESSION_FILE"):
             self.addCleanup(setattr, dm, name, getattr(dm, name)); setattr(dm, name, os.path.join(d, name))
-        dm.save_session("asta-1"); dm.save_session("daijin-1", dm.DAIJIN)
-        self.assertEqual((dm.load_session(), dm.load_session(dm.DAIJIN)), ("asta-1", "daijin-1"))
+        dm.save_session("aster-1"); dm.save_session("daijin-1", dm.DAIJIN)
+        self.assertEqual((dm.load_session(), dm.load_session(dm.DAIJIN)), ("aster-1", "daijin-1"))
         now = 1_800_000_000
         dm.note_status(dm.T_DEV_STATUS, json.dumps({"online": True, "ts": now - 30, "temp_c": 41.2, "rssi": -57, "uptime_s": 5300}))
         dm.note_status("daijin/dev/dev1/status", json.dumps({"online": True, "ts": now - 20}))
         selfdb.add_memory("fact", "고양이와 산다", importance=9)
         a = dm.with_state("안녕", now=now, session="s")
-        self.assertIn("고양이와 산다", a); self.assertNotIn("노드:", a)                          # the devices are not asta's concern
+        self.assertIn("고양이와 산다", a); self.assertNotIn("노드:", a)                          # the devices are not aster's concern
         self.assertLess(a.index("네 이름은 아스타야"), a.index("고양이와 산다"))                  # who it is comes first: the old name has two months of inertia
         self.assertEqual(dm.with_state("응", now=now + 60, session="s"), "응")                  # and is not repeated every turn
         s = dm.assistant_state(now)
         self.assertIn("노드: 레드 켜짐", s); self.assertIn("온도 41.2도", s); self.assertNotIn("고양이", s)
 
-    def test_astas_fallback_engine_gets_no_device_tools_and_the_chime_comes_before_the_first_word(self):
+    def test_asters_fallback_engine_gets_no_device_tools_and_the_chime_comes_before_the_first_word(self):
         got = {}
         def fake_think(text, **kw):
             got.update(kw); return "응."
