@@ -1048,15 +1048,17 @@ def _tts_edge(text):
         raise RuntimeError("빈 오디오")
     yield mp3_to_pcm16k(mp3)
 
-def _tts_eleven(text):
+def _tts_eleven(text, mind=None):
     """ElevenLabs 커스텀 보이스, 크레딧제(월 1만 무료). PCM 을 받는 대로 흘려보낸다.
     secrets 로 잠시 다른 목소리를 써 볼 수 있다 (재시작 불필요, 줄을 지우면 원래대로): ELEVEN_VOICE (보이스 id),
-    ELEVEN_MODEL (기본 eleven_flash_v2_5), ELEVEN_LANG (예: ko. 짧은 문장에서 모델이 언어를 헷갈리지 않게 못박는다)."""
+    ELEVEN_MODEL (기본 eleven_flash_v2_5), ELEVEN_LANG (예: ko. 짧은 문장에서 모델이 언어를 헷갈리지 않게 못박는다).
+    ELEVEN_VOICE_DAIJIN 이 있으면 비서가 하는 말은 그 목소리로 읽는다 (없으면 둘이 같은 목소리)."""
+    voice = (sec("ELEVEN_VOICE_DAIJIN") if mind == DAIJIN else "") or sec("ELEVEN_VOICE") or ELEVEN_VOICE
     body = {"text": text, "model_id": sec("ELEVEN_MODEL") or "eleven_flash_v2_5"}
     if sec("ELEVEN_LANG"):
         body["language_code"] = sec("ELEVEN_LANG")
     req = urllib.request.Request(
-        f"https://api.elevenlabs.io/v1/text-to-speech/{sec('ELEVEN_VOICE') or ELEVEN_VOICE}/stream?output_format=pcm_16000",
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/stream?output_format=pcm_16000",
         data=json.dumps(body).encode(),
         headers={"xi-api-key": sec("ELEVEN_API_KEY"), "Content-Type": "application/json",
                  "User-Agent": "daijin-brain/1.0"})
@@ -1119,6 +1121,7 @@ PACE = {"아주 천천히": 0.75, "천천히": 0.87, "보통": 1.0, "빠르게":
 _PACE_WORD = {"천천히": "천천히", "느리게": "천천히", "빠르게": "빠르게", "빨리": "빠르게", "보통": "보통"}
 _PACE_MARK = re.compile(r"[(（]\s*(아주\s*)?(천천히|느리게|빠르게|빨리|보통)\s*[)）]\s*")
 _TTS_PACED = {"supertonic"}
+_TTS_BY_MIND = {"eleven"}               # 누가 말하는지에 따라 목소리를 달리할 수 있는 엔진 (ELEVEN_VOICE_DAIJIN)
 
 def base_speed():
     try:
@@ -1142,8 +1145,8 @@ def _tts_order():
     usable = {"supertonic": supertonic is not None, "edge": True, "eleven": bool(sec("ELEVEN_API_KEY")), "yuna": IS_MAC}
     return [e for e in order if e in _TTS_ENGINES and usable[e]]
 
-def tts_stream(text, pace=1.0):
-    """PCM 16k 조각을 yield. pace 는 보통 빠르기에 곱하는 값 (take_pace): 빠르기를 받는 엔진에만 전해진다. 엔진은 secrets.local.txt 의 TTS_ENGINE 으로 고른다 (매번 다시 읽으므로 재시작 불필요):
+def tts_stream(text, pace=1.0, mind=None):
+    """PCM 16k 조각을 yield. pace 는 보통 빠르기에 곱하는 값 (take_pace): 빠르기를 받는 엔진에만 전해진다. mind 는 말하는 쪽 (비서면 DAIJIN): 목소리를 가를 줄 아는 엔진에만 전해진다. 엔진은 secrets.local.txt 의 TTS_ENGINE 으로 고른다 (매번 다시 읽으므로 재시작 불필요):
       supertonic (로컬, pip install supertonic) · edge (기본) · eleven (ELEVEN_API_KEY 필요) · yuna (macOS 전용)
     고른 엔진이 실패하면 쓸 수 있는 다음 엔진으로 넘어간다. edge 는 비공식 엔드포인트라 가끔 끊겨서 한 번 더 시도한다.
     전부 실패하면 아무것도 내보내지 않는다 (그 문장은 건너뛴다)."""
@@ -1154,7 +1157,8 @@ def tts_stream(text, pace=1.0):
             sent = False
             try:
                 engine = _TTS_ENGINES[name]
-                for pcm in (engine(text, speed=base_speed() * pace) if name in _TTS_PACED and pace != 1.0 else engine(text)):
+                for pcm in (engine(text, speed=base_speed() * pace) if name in _TTS_PACED and pace != 1.0
+                            else engine(text, mind=mind) if name in _TTS_BY_MIND and mind else engine(text)):
                     sent = True
                     yield pcm
                 if sent:
@@ -1236,7 +1240,7 @@ def speech_rms(pcm):
 
 # ---------- 대화 모드 ----------
 # 버튼 없이 주고받는 상태. 사람이 켜고 끈다: 버튼을 길게(1초) 누르거나, 말로, 또는 daijin/cmd 에 talk:on|off.
-# 켜져 있으면 기기가 말소리를 듣는 순간부터 무음 0.8초까지를 클립으로 보낸다 (flags bit2). 2분 조용하면 기기가 스스로 끈다.
+# 켜져 있으면 기기가 말소리를 듣는 순간부터 무음 0.8초까지를 클립으로 보낸다 (flags bit2). 켜진 것이 기본이고 스스로 꺼지지 않는다 (2026-12-10 부터. 사람이 끄면 재부팅 뒤에도 꺼져 있다).
 # 그렇게 온 클립은 보통 말과 똑같이 다룬다. 하나만 다르다: 못 알아들은 소리(소음, 기침)에 "다시 말해줄래?"라고 하지 않는다.
 T_CMD = "daijin/cmd"
 _TALK_OFF = re.compile(r"대화\s*모드\s*(를|좀|는|은)?\s*(꺼|끄|끝|종료|그만|해제)|대화\s*(는|를)?\s*(끝|그만)|(그만|이제\s*그만)\s*(얘기|이야기|대화)|(얘기|이야기)\s*(는)?\s*(그만|끝)")
@@ -1592,7 +1596,8 @@ def speak_stream(client, sentence_iter, t0, turn=None, lead=None):
             sentences.append(s)
             if pace != 1.0: paces.append(pace)
             print(f"  🤖 daijin: {s}  (+{time.monotonic()-t0:.1f}s)" + (f"  (빠르기 ×{pace:g})" if pace != 1.0 else ""))
-            for pcm in tts_stream(s, pace):
+            mind = turn.info.get("mind") if turn else None       # 비서의 말이면 DAIJIN: 엔진이 목소리를 가를 수 있다
+            for pcm in (tts_stream(s, pace, mind=mind) if mind else tts_stream(s, pace)):
                 if turn: turn.mark("first_audio")
                 if lead and len(sentences) == 1 and not led:     # 첫 소리 앞에 한 번 (말이 하나도 없으면 음도 없다)
                     led.append(1); yield lead

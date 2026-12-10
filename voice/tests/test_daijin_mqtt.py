@@ -1298,7 +1298,7 @@ class TestAssistantEyes(unittest.TestCase):
 
 class TestElevenVoiceOverride(unittest.TestCase):
     """secrets 의 ELEVEN_VOICE, ELEVEN_MODEL, ELEVEN_LANG 으로 잠시 다른 목소리를 쓴다. 없으면 예전 요청 그대로다."""
-    def ask(self, secrets):
+    def ask(self, secrets, mind=None):
         seen = {}
         class Resp:
             def __enter__(self): return self
@@ -1311,7 +1311,7 @@ class TestElevenVoiceOverride(unittest.TestCase):
         dm.sec = lambda k: secrets.get(k, "")
         dm.urllib.request.urlopen = urlopen
         try:
-            list(dm._tts_eleven("안녕"))
+            list(dm._tts_eleven("안녕", mind=mind) if mind else dm._tts_eleven("안녕"))
         finally:
             dm.sec, dm.urllib.request.urlopen = saved
         return seen
@@ -1325,3 +1325,24 @@ class TestElevenVoiceOverride(unittest.TestCase):
         seen = self.ask({"ELEVEN_API_KEY": "k", "ELEVEN_VOICE": "abc", "ELEVEN_MODEL": "eleven_turbo_v2_5", "ELEVEN_LANG": "ko"})
         self.assertIn("/text-to-speech/abc/stream", seen["url"])
         self.assertEqual(seen["body"], {"text": "안녕", "model_id": "eleven_turbo_v2_5", "language_code": "ko"})
+
+    def test_the_assistant_can_have_a_voice_of_its_own(self):
+        two = {"ELEVEN_API_KEY": "k", "ELEVEN_VOICE": "aster-voice", "ELEVEN_VOICE_DAIJIN": "daijin-voice"}
+        self.assertIn("/text-to-speech/daijin-voice/stream", self.ask(two, mind=dm.DAIJIN)["url"])
+        self.assertIn("/text-to-speech/aster-voice/stream", self.ask(two)["url"])
+        self.assertIn("/text-to-speech/aster-voice/stream", self.ask({"ELEVEN_API_KEY": "k", "ELEVEN_VOICE": "aster-voice"}, mind=dm.DAIJIN)["url"])   # 따로 정하지 않으면 같은 목소리
+
+    def test_tts_stream_hands_the_mind_only_to_engines_that_take_it(self):
+        got = []
+        saved = dm._TTS_ENGINES, dm.sec, dm.supertonic
+        dm._TTS_ENGINES = {"eleven": lambda text, mind=None: got.append(("eleven", mind)) or iter([b"\x01\x00"]),
+                           "edge": lambda text: got.append(("edge", None)) or iter([b"\x01\x00"])}
+        dm.supertonic = None
+        try:
+            dm.sec = lambda k: {"TTS_ENGINE": "eleven", "ELEVEN_API_KEY": "k"}.get(k, "")
+            list(dm.tts_stream("안녕", mind=dm.DAIJIN)); list(dm.tts_stream("안녕"))
+            dm.sec = lambda k: {"TTS_ENGINE": "edge"}.get(k, "")
+            list(dm.tts_stream("안녕", mind=dm.DAIJIN))
+        finally:
+            dm._TTS_ENGINES, dm.sec, dm.supertonic = saved
+        self.assertEqual(got, [("eleven", dm.DAIJIN), ("eleven", None), ("edge", None)])
