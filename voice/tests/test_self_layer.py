@@ -794,6 +794,64 @@ class TestTwoMinds(DbCase):
             orig = getattr(mod, name); setattr(mod, name, fn); self.addCleanup(setattr, mod, name, orig)
         self.score = None
         self.c = FakeClient()
+        self.addCleanup(dm._mind.update, now=dm.ASTER, at=0.0); dm._mind.update(now=dm.ASTER, at=0.0)
+
+    def test_the_turn_is_handed_over_only_by_a_request(self):
+        for s, who in (("다이진으로 바꿔 줘", dm.DAIJIN), ("다이진 바꿔줘.", dm.DAIJIN), ("다이징으로 전환해 줘", dm.DAIJIN), ("이제 아스타로 바꿔", dm.ASTER),
+                       ("아스타한테 넘겨 줄래?", dm.ASTER)):
+            self.assertEqual(dm.switch_from_text(s), who, s)
+        for s in ("이름을 다이진으로 바꿀까?", "아스타로 바꾸길 잘했어", "다이진 목소리 바꿔 줘", "다이진으로 바꿔서 해 봤어", "바꿔 줘", ""):
+            self.assertIsNone(dm.switch_from_text(s), s)
+
+    def test_after_the_switch_the_assistant_takes_every_line_until_the_turn_is_handed_back(self):
+        self.heard = "다이진으로 바꿔 줘"
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(dm.mind_now(), dm.DAIJIN); self.assertIn((dm.T_CMD, "mind:daijin"), self.c.out)
+        self.assertEqual(self.said, ["네, 다이진입니다."]); self.assertEqual(self.leads, [dm.CHIME])
+        self.assertEqual((self.aster_heard, self.daijin_heard), ([], []))                      # the switch itself is answered without a model
+        self.heard = "레드 모터 돌려 줘"                                                        # no name now: the assistant still takes it
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(self.daijin_heard, ["1번 모터 돌려 줘"]); self.assertEqual(self.aster_heard, [])
+        self.assertEqual(self.c.out.count((dm.T_CMD, "mind:daijin")), 2)                       # told again with each line: the device may have rebooted
+        self.assertNotIn((dm.T_CMD, "who:daijin"), self.c.out)
+        self.assertIsNone(selfdb.last_voice_ts())                                              # none of this was a conversation with aster
+        self.heard = "아스타로 바꿔 줘"
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(dm.mind_now(), dm.ASTER); self.assertIn((dm.T_CMD, "mind:aster"), self.c.out)
+        self.assertIn("너를 다시 불렀어", self.aster_heard[0]); self.assertEqual(len(self.daijin_heard), 1)
+        self.heard = "불 꺼 줘"
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(len(self.aster_heard), 2); self.assertEqual(len(self.daijin_heard), 1)
+
+    def test_the_assistants_turn_ends_by_itself_after_a_quiet_while(self):
+        dm.set_mind(self.c, dm.DAIJIN, "test")
+        dm._mind["at"] -= dm.MIND_HOLD_S - 5
+        dm.mind_expire(self.c); self.assertEqual(dm.mind_now(), dm.DAIJIN)
+        dm._mind["at"] -= 10
+        self.heard = "불 꺼 줘"
+        dm.handle_clip(self.c, b"\0" * 64000)                                                 # the first line after the quiet is aster's
+        self.assertEqual(dm.mind_now(), dm.ASTER); self.assertEqual([o for o in self.c.out if o[0] == dm.T_CMD][-1], (dm.T_CMD, "mind:aster"))
+        self.assertEqual(self.aster_heard, ["불 꺼 줘"]); self.assertEqual(self.daijin_heard, [])
+
+    def test_another_voice_heard_without_the_button_can_neither_take_nor_use_the_assistants_turn(self):
+        selfdb.voice_set("me", "m.onnx", 5, b"\0" * 12); self.score = 0.30
+        self.heard = "다이진으로 바꿔 줘"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)
+        self.assertEqual(dm.mind_now(), dm.ASTER); self.assertIn("이 말은 비서에게 가지 않았어", self.aster_heard[0])
+        dm.set_mind(self.c, dm.DAIJIN, "test")
+        self.heard = "전부 켜 줘"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)                                       # the tv, during the assistant's turn: nobody takes it
+        self.assertEqual(self.daijin_heard, []); self.assertEqual(len(self.aster_heard), 1)
+        dm.handle_clip(self.c, b"\0" * 64000)                                                 # at the button it goes through
+        self.assertEqual(self.daijin_heard, ["전부 켜 줘"])
+        self.heard = "아스타로 바꿔 줘"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)                                       # handing the turn back lowers what can be done: any voice may
+        self.assertEqual(dm.mind_now(), dm.ASTER)
+
+    def test_when_aster_speaks_first_the_turn_goes_back_to_aster(self):
+        dm.set_mind(self.c, dm.DAIJIN, "test")
+        dm.handle_ask(self.c, "오래 조용했다")
+        self.assertEqual(dm.mind_now(), dm.ASTER); self.assertIn((dm.T_CMD, "mind:aster"), self.c.out)
 
     def test_only_a_line_that_starts_with_the_name_is_a_call(self):
         for s in ("다이진, 불 꺼 줘", "다이진아 레드 돌려", "야 다이진 서버 상태 봐 줘", "다이진", "Daijin, 파일 찾아 줘"):

@@ -80,6 +80,36 @@ _CALL = re.compile(r"^\s*(?:야[\s,]+)?(?:다이진|다이징|대이진|daijin)(
 
 def assistant_called(text):
     return bool(_CALL.match(text or ""))
+
+# 차례 바꾸기 (2026-12-10, 사람의 결정). "다이진으로 바꿔 줘"라고 하면 그때부터 비서가 받고, "아스타로 바꿔 줘"라고 하면 아스타가 다시 받는다.
+# 이름으로 한마디만 시키는 것("다이진, 불 꺼 줘")은 그대로 있다. 기본은 아스타다: 브레인이 다시 뜨면 아스타이고,
+# 비서의 차례는 MIND_HOLD_S 동안 비서와 오간 말이 없으면 스스로 끝난다 (셸과 기기를 쥔 쪽이 잊힌 채로 계속 듣고 있지 않게).
+# 시키는 말만 듣는다: "바꿔 줘", "바꿔", "전환해 줘", "넘겨 줘". "바꿀까", "바꾸길 잘했어", "바꿔서" 같은 이야기는 아니다.
+_SWITCH = re.compile(r"(다이진|다이징|대이진|아스타|아스터)\s*(?:으로|로|한테|에게)?\s*(?:좀\s*)?(?:바꿔|전환해|전환|넘겨)(?:\s*(?:줘|줄래|주세요|줘요|봐|라))?(?=[\s.!?~,]|$)")
+MIND_HOLD_S = 300
+_mind = {"now": ASTER, "at": 0.0}
+
+def switch_from_text(text):
+    """사람 말에서 차례를 누구에게 넘기라는 뜻을 읽는다: DAIJIN | ASTER | None."""
+    m = _SWITCH.search(text or "")
+    return None if not m else (ASTER if m.group(1).startswith("아스") else DAIJIN)
+
+def mind_now():
+    return _mind["now"]
+
+def set_mind(client, mind, how):
+    """차례를 바꾸고 기기에 알린다 (눈 모양이 바뀐다). 같은 쪽이면 시각만 새로 적는다."""
+    changed = _mind["now"] != mind
+    _mind["now"], _mind["at"] = mind, time.monotonic()
+    client.publish(T_CMD, f"mind:{mind}", qos=1)
+    if changed:
+        print(f"  🔁 차례: {'비서 다이진' if mind == DAIJIN else '아스타'} ({how})")
+    return changed
+
+def mind_expire(client):
+    """비서의 차례가 조용히 MIND_HOLD_S 를 넘겼으면 아스타에게 돌려준다. heartbeat 와 말이 들어올 때마다 본다."""
+    if _mind["now"] == DAIJIN and time.monotonic() - _mind["at"] > MIND_HOLD_S:
+        set_mind(client, ASTER, "조용해서")
 # 속도: 모델은 secrets 의 BRAIN_MODEL (기본 claude-sonnet-5-5), 추론 강도는 BRAIN_EFFORT (기본 low: 대화·명령 판단엔 충분하고
 # 첫 토큰이 가장 빠르다. 2026-10-08 맥 실측, 한 글자 답: sonnet-5-5 low 2.6초, haiku-5-5 low 1.7초, sonnet-5 7.7초).
 # 한 턴의 도구 호출 상한은 BRAIN_MAX_TURNS (기본 12: 플릿 조회 + 노드 명령 몇 개면 4~6턴). 폭주하면 여기서 끊긴다.
@@ -1225,6 +1255,7 @@ def on_connect(client, userdata, flags, reason_code, properties):
     client.subscribe(T_DEV_STATUS, qos=0)      # 지금 상태 블록용 (retained 라 접속 즉시 마지막 값이 온다)
     client.subscribe(T_NODE_STATUS, qos=0)
     publish_status(client)                 # 접속 즉시 online (끊겼을 때 남은 will 의 offline 을 덮는다)
+    client.publish(T_CMD, f"mind:{mind_now()}", qos=1)      # 기기의 눈을 지금 차례에 맞춘다 (브레인이 다시 떴으면 아스타)
 
 SPEECH_RMS = 40    # 16bit PCM 상위창 RMS. 2026-09-18 실측: 실제 발화가 212밖에 안 나와 260은 너무 높았음. 진짜 무음(0~20)만 거른다
 
@@ -1339,9 +1370,36 @@ def handle_clip(client, pcm, ear=False):
     turn.text_in = user
     # 누가 받나. 말이 "다이진"으로 시작하면 비서가 그 한마디를 받고, 아니면 아스타다. 내용을 보고 가르지 않는다: 이름으로만.
     # 대화 모드에서 들린 다른 목소리는 비서를 부를 수 없다 (셸과 기기를 쥔 쪽이 TV 나 손님 말에 불려 나오지 않게). 버튼을 누르면 된다.
+    # 차례 바꾸기: "다이진으로 바꿔 줘"부터는 이름 없이 한 말도 비서가 받는다. "아스타로 바꿔 줘"나 MIND_HOLD_S 의 조용함이 되돌린다.
+    mind_expire(client)
+    stranger = who == "other" and ear                      # 버튼 없이 들린 다른 목소리: 비서를 부를 수도, 차례를 비서에게 넘길 수도 없다
+    sw = switch_from_text(user) if user else None
+    back = ""
+    if sw == ASTER and mind_now() == DAIJIN:               # 돌려주는 말은 누구 목소리든 듣는다 (권한이 줄어드는 쪽이다)
+        set_mind(client, ASTER, "말로")
+        back = " [사람이 방금까지 비서 다이진과 일하다가 이 말로 너를 다시 불렀어. 그동안 비서와 오간 말은 네가 듣지 않았어.]"
+    elif sw == DAIJIN and not stranger:
+        set_mind(client, DAIJIN, "말로")
+        turn.kind = "assistant"; turn.info["mind"] = DAIJIN; turn.info["path"] = "switch"
+        client.publish(T_TXT_IN, f"[비서] {user}")
+        speak_stream(client, iter(["네, 다이진입니다."]), t0, turn, lead=CHIME)
+        return
+    if mind_now() == DAIJIN:
+        if stranger:                                       # 비서의 차례에 들린 다른 목소리 (TV, 손님): 비서에게도 아스타에게도 가지 않는다
+            print("  🤫 비서의 차례에 들린 다른 목소리: 넘기지 않음")
+            publish_no_reply(client)
+            turn.kind = "heard"; turn.info["dropped"] = "stranger_in_daijin_turn"; turn.done(client)
+            return
+        if user:
+            _mind["at"] = time.monotonic()
+            return handle_assistant(client, user, turn, t0)
+        if not ear:                                        # 버튼을 눌렀는데 못 알아들었다: 비서의 목소리로 되묻는다
+            turn.kind = "assistant"; turn.info["mind"] = DAIJIN
+            speak_stream(client, iter(["잘 못 들었습니다. 다시 말씀해 주세요."]), t0, turn, lead=CHIME)
+            return
     call = assistant_called(user) if user else False
     refused_call = ""
-    if call and who == "other" and ear:
+    if (call or sw == DAIJIN) and stranger:
         call = False
         refused_call = (" [익혀 둔 목소리와 다른 목소리가 비서 다이진을 불렀어. 비서는 익혀 둔 목소리나 버튼으로 부를 때만 나와서, 이 말은 비서에게 가지 않았어.]")
     if call:
@@ -1381,8 +1439,8 @@ def handle_clip(client, pcm, ear=False):
                  "other": f" [목소리 익히는 중인데 방금 말은 앞서 들은 목소리와 달라서 넣지 않았어 (다른 사람이거나 TV 일 수 있어). {left}번 남았어.]",
                  "failed": " [목소리 익히기가 방금 실패했어. 그렇다고 말해 줘.]"}[st]
         print(f"  🎙️ 목소리 익히기: {st}, 남은 {left}")
-    note += refused_call
-    fast = try_fastpath(user) if user and not want and not refused_call else None      # 아스타 쪽에서는 시계만 (기기 명령은 비서의 일)
+    note += refused_call + back
+    fast = try_fastpath(user) if user and not want and not refused_call and not back else None      # 아스타 쪽에서는 시계만 (기기 명령은 비서의 일)
     if fast:
         turn.info["path"] = "fast"
         speak_stream(client, iter([fast]), t0, turn)
@@ -1420,8 +1478,10 @@ CHIME = _chime()
 def handle_assistant(client, user, turn, t0):
     """비서 다이진이 받는 한마디. 기기 지름길과 이 설치본의 로컬 확장(intercepted)은 이쪽에만 있다. 아스타의 대화로 세지 않는다 (episodes.kind = assistant)."""
     turn.kind = "assistant"; turn.info["mind"] = DAIJIN
-    print("  🛎️  비서 다이진을 불렀다")
-    client.publish(T_CMD, "who:daijin", qos=1)                   # 기기의 눈이 비서의 네모 눈으로 바뀐다. 말이 끝나면 기기가 스스로 아스타의 눈으로 돌아간다
+    print("  🛎️  비서 다이진을 불렀다" if mind_now() != DAIJIN else "  🛎️  비서 다이진의 차례")
+    # 기기의 눈이 비서의 네모 눈으로 바뀐다. 이름으로 부른 한마디(who)는 말이 끝나면 기기가 스스로 아스타의 눈으로 돌아가고,
+    # 비서의 차례(mind)는 돌려줄 때까지 네모다 (기기가 그사이 다시 켜졌어도 맞게, 말마다 다시 알린다).
+    client.publish(T_CMD, "mind:daijin" if mind_now() == DAIJIN else "who:daijin", qos=1)
     client.publish(T_TXT_IN, f"[비서] {user}")                   # 장부(initiative)는 이 줄을 아스타에게 한 답으로 읽지 않는다
     if intercepted(client, user, "voice", t0):
         turn.info["path"] = "hook"; turn.done(client)
@@ -1545,6 +1605,7 @@ def heartbeat(client):
                 if _rx["clip"] is not None and time.time() - _rx["at"] > RX_STALE_S:
                     rx_abandon(f"{int(time.time() - _rx['at'])}초 조용함 (기기 연결이 끊긴 듯)")
             publish_status(client)
+            mind_expire(client)
             token_watch()
             _resident.recycle_if_due()
             url = sec("HEARTBEAT_URL")
@@ -1620,6 +1681,7 @@ def handle_say(client, text):
     """daijin/say — 받은 텍스트를 그대로 말한다 (에이전트 미경유, 알림·차임용)"""
     t0 = time.monotonic()
     print(f"\n📢 say: {text}")
+    if mind_now() == DAIJIN: set_mind(client, ASTER, "아스타 쪽에서 말이 나가서")     # 들리는 목소리와 다음 말을 받는 쪽이 같게
     speak_stream(client, iter([text]), t0, Turn("say", t0))
 
 def handle_ask(client, text):
@@ -1627,6 +1689,7 @@ def handle_ask(client, text):
     세션 고정을 그대로 타므로 대화 맥락·기억도 이어진다 (보고·능동 알림용)"""
     t0 = time.monotonic()
     print(f"\n📨 ask: {text}")
+    if mind_now() == DAIJIN: set_mind(client, ASTER, "아스타가 먼저 말을 걸어서")
     client.publish(T_TXT_IN, f"[ask] {text}")
     if intercepted(client, text, "ask", t0):
         return

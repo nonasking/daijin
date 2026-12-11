@@ -66,8 +66,14 @@ inline void led(uint8_t r,uint8_t g,uint8_t b){ neopixelWrite(RGB_PIN,r,g,b); }
 
 // ---------- 얼굴: SSD1306 128x64 I2C OLED (SDA=8, SCL=9, 주소 0x3C) ----------
 // 눈 두 개가 전부다(FluxGarage RoboEyes: 깜빡임·시선 이동·표정을 프레임마다 보간해 그린다). 파이프라인 단계는 눈으로 말한다.
-// 한 몸에 사는 둘을 눈 모양으로 가른다 (2026-12-10): 아스타는 세로로 긴 둥근 눈(RoboEyes), 다이진은 같은 자리 같은 크기의 각진 네모(drawDaijin).
-// 다이진의 눈은 브레인이 "who:daijin" 을 보낸 뒤 생각하고 말하는 동안에만 나온다. 듣는 동안에는 누가 받을지 아직 모르므로 아스타의 눈이다.
+// 한 몸에 사는 둘을 눈 모양으로 가른다 (2026-12-10): 아스타는 동그란 눈, 다이진은 같은 자리 같은 크기의 네모다 (둘 다 RoboEyes,
+// 모서리만 다르다. 눈동자는 없다). 다이진에게는 기분이 없어서 웃는 눈도 처진 눈도 없다.
+// 눈은 제자리에 있다 (2026-12-11, 사람의 결정: 창이 작으니 좌우로 옮겨 다니거나 흔들리지 않고, 사람 눈처럼 모양과 표정만 바뀐다).
+//   아스타: 듣는 중 = 커진다. 보내는 중 = "-" 처럼 가늘게 뜬다. 생각 중 = 조금 가늘어진 채 위로 올라간다 (눈을 위로 뜨고 골똘히).
+//           가라앉은 기분 = 윗눈꺼풀이 수평으로 반쯤 내려온다. 못 알아들었을 때 = 빠르게 두 번 깜빡인다.
+//   다이진: 평소에는 깜빡이지 않는다. 말하는 동안에도 네모 그대로다. 일하는 동안에만 로딩 표시처럼 네모들이 한 줄로 옆으로 흘러간다 (drawDaijin).
+// 네모가 되는 때는 둘이다. "mind:daijin": 사람이 차례를 비서에게 넘겼다. "mind:aster" 가 올 때까지 어떤 얼굴이든 네모다.
+// "who:daijin": 이름으로 부른 한마디. 그 답을 생각하고 말하는 동안만 네모이고, 말이 끝나면 스스로 아스타의 눈으로 돌아간다.
 // OLED가 안 꽂혀 있으면 자동으로 건너뛴다(hasFace=false).
 // 프레임마다 I2C로 1KB(≈25ms)가 나가므로 프레임 수를 상태별로 묶는다: 평소 12fps, 말하거나 올리는 동안 6fps(예전 입 애니메이션과 같은 간격,
 // 언더런 0회 실측). 그 사이 loop() 는 막히지 않는다(update 는 간격이 안 됐으면 바로 돌아온다).
@@ -100,12 +106,18 @@ bool faceFrame = false;
 enum Mood { M_CALM, M_HAPPY, M_LOW, M_TIRED, M_SLEEP };       // daijin/mood 의 face. 평소 얼굴(F_IDLE)에만 드러난다
 volatile Mood moodNow = M_CALM;
 volatile bool moodDirty = false;                              // 수신 콜백이 세우고 faceTick 이 반영한다
-const int EYE_W = 26, EYE_H = 38, EYE_GAP = 14;               // 눈 하나의 크기와 두 눈 사이. 아스타와 다이진이 같이 쓴다 (9mm 창에 53줄쯤 보인다)
+// 눈 하나의 크기와 두 눈 사이. 아스타와 다이진이 같이 쓴다. 가로와 세로가 같다 (2026-12-11): 아스타는 원, 다이진은 정사각형.
+// 미간은 눈 바깥에서 창 가장자리까지와 같게 잡았다: 창의 너비 25mm 는 이 화면의 점으로 147개쯤이고 (화면 128점보다 넓다), (147 - 2 x 32) / 3 = 28.
+const int EYE_W = 32, EYE_H = 32, EYE_GAP = 28;
+const int EYE_BIG = 38;                                       // 듣는 동안의 크기
 const int EYE_LX = (128 - (2 * EYE_W + EYE_GAP)) / 2, EYE_RX = EYE_LX + EYE_W + EYE_GAP, EYE_Y = (FACE_H - EYE_H) / 2;   // 얼굴 자리(FACE_H) 안의 좌표
 volatile uint32_t daijinAt = 0;                               // 비서가 이번 말을 받았다고 들은 때 (0 = 아스타). 수신 콜백이 적는다
 const uint32_t DAIJIN_HOLD_MS = 100000;                       // 이 안에 답이 안 오면 잊는다 (THINK 의 90초보다 조금 길게)
-volatile uint16_t playPeak = 0;                               // 방금 스피커로 내보낸 덩어리의 가장 큰 소리 (ringPlayChunk 가 적고 다이진의 말하는 눈이 읽는다)
-bool daijinNow() { uint32_t a = daijinAt; return a && millis() - a < DAIJIN_HOLD_MS; }
+volatile uint32_t daijinTurnAt = 0;                           // 비서의 차례라고 마지막으로 들은 때 (0 = 아스타의 차례). 브레인이 비서의 말마다 다시 알린다
+const uint32_t DAIJIN_TURN_MS = 420000;                       // 브레인은 5분 조용하면 차례를 돌려준다. 그 소식을 못 들었어도 7분이면 스스로 돌아간다
+volatile bool mindDirty = false;                              // 누구의 눈인지가 바뀌었다: faceTick 이 지금 얼굴을 다시 차린다
+uint32_t huhAt = 0;                                           // 못 알아들었다는 깜빡임을 시작한 때 (0 = 아님)
+bool daijinNow() { uint32_t a = daijinAt; return daijinTurnAt || (a && millis() - a < DAIJIN_HOLD_MS); }
 // 자는 동안에는 화면을 끈다 (2026-12-10). OLED 는 켜져 있는 시간만큼 어두워지는 부품이라, 몸을 닫고 늘 켜 두면 눈 자리가 먼저 닳는다.
 // 감은 눈을 잠깐 보여 준 뒤에 끄고, 얼굴이 바뀌면(말을 걸거나 기분이 바뀌면) 바로 다시 켠다.
 const uint32_t SLEEP_DARK_MS = 10000;
@@ -118,65 +130,73 @@ void faceDarken(bool dark) {
 void face(Face f) {
   if (!hasFace || faceState == f) return;
   if (f == F_LISTEN || (f == F_IDLE && (faceState == F_SPEAK || faceState == F_THINK))) daijinAt = 0;   // 비서의 한마디가 끝났다, 또는 새 말을 듣는다 → 아스타
-  faceState = f; faceSince = millis(); faceFrame = false; faceTickAt = 0;
+  faceState = f; faceSince = millis(); faceFrame = false; faceTickAt = 0; huhAt = 0;
   faceDarken(false);                                          // 어떤 얼굴로든 바뀌면 화면부터 켠다
   // 상태마다 한 번만 정한다. 이후 프레임은 RoboEyes 가 여기서 정한 목표로 눈을 움직인다.
   eyes.setIdleMode(OFF); eyes.setCuriosity(OFF); eyes.setSweat(OFF); eyes.setMood(DEFAULT);
-  eyes.setWidth(EYE_W, EYE_W); eyes.setHeight(EYE_H, EYE_H); eyes.setBorderradius(EYE_W / 2, EYE_W / 2); eyes.setPosition(DEFAULT); eyes.setAutoblinker(ON, 2, 3);
+  bool dj = daijinNow();                                      // 비서의 눈: 같은 자리 같은 크기, 모서리만 각지고 기분이 없다
+  int rad = dj ? 2 : EYE_W / 2;
+  eyes.setWidth(EYE_W, EYE_W); eyes.setHeight(EYE_H, EYE_H); eyes.setBorderradius(rad, rad); eyes.setPosition(DEFAULT); eyes.setAutoblinker(ON, 2, 3);
   eyes.setFramerate(12);
   switch (f) {
-    case F_IDLE:                                                                         // 가끔 깜빡, 가끔 둘러봄. 기분이 여기에 스민다
+    case F_IDLE:                                                                         // 가운데에 머물며 가끔 깜빡인다 (2026-12-10, 사람의 결정: 둘러보지 않는다). 기분이 여기에 스민다
+      if (dj) { eyes.setAutoblinker(OFF); break; }                                       // 비서: 깜빡이지 않고 그대로 있다
       switch (moodNow) {
-        case M_HAPPY: eyes.setMood(HAPPY); eyes.setIdleMode(ON, 2, 3); eyes.setCuriosity(ON); break;   // 웃는 눈
-        case M_LOW:   eyes.setPosition(S); eyes.setAutoblinker(ON, 4, 3); break;                       // 아래를 본다, 둘러보지 않는다
-        case M_TIRED: eyes.setMood(TIRED); eyes.setIdleMode(ON, 5, 4); eyes.setAutoblinker(ON, 4, 3); break;   // 처진 눈, 느리게
+        case M_HAPPY: eyes.setMood(HAPPY); break;                                                      // 웃는 눈
+        case M_LOW:   eyes.setAutoblinker(ON, 4, 3); break;                                            // 윗눈꺼풀이 반쯤 내려온다 (faceTick 이 덮는다), 느리게 깜빡
+        case M_TIRED: eyes.setMood(TIRED); eyes.setAutoblinker(ON, 4, 3); break;                       // 처진 눈, 느리게 깜빡
         case M_SLEEP: eyes.setHeight(4, 4); eyes.setAutoblinker(OFF); break;                           // 감은 눈 (말을 걸면 다른 얼굴로 뜬다)
-        default:      eyes.setIdleMode(ON, 2, 3); eyes.setCuriosity(ON); break;
+        default:      break;
       }
       break;
-    case F_LISTEN: eyes.setWidth(30, 30); eyes.setHeight(46, 46); eyes.setBorderradius(15, 15); eyes.setPosition(DEFAULT); break;   // 듣는 중: 눈 크게, 정면 (커진 크기로 가운데를 다시 잡는다)
-    case F_UPLOAD: eyes.setPosition(N); eyes.setFramerate(6); break;                     // 보내는 중: 위를 봄
-    case F_THINK:  eyes.setPosition(NW); break;                                          // 생각 중: 좌우 위를 번갈아 (faceTick)
-    case F_SPEAK:  eyes.setMood(HAPPY); eyes.setFramerate(6); break;                     // 말하는 중: 웃는 눈
+    case F_LISTEN: eyes.setWidth(EYE_BIG, EYE_BIG); eyes.setHeight(EYE_BIG, EYE_BIG); eyes.setBorderradius(dj ? 2 : EYE_BIG / 2, dj ? 2 : EYE_BIG / 2); eyes.setPosition(DEFAULT); break;   // 듣는 중: 눈 크게 (커진 크기로 가운데를 다시 잡는다)
+    case F_UPLOAD: eyes.setHeight(6, 6); eyes.setBorderradius(dj ? 2 : 3, dj ? 2 : 3); eyes.setPosition(DEFAULT); eyes.setAutoblinker(OFF); eyes.setFramerate(6); break;   // 보내는 중: "-" 처럼 가늘게 뜬다
+    case F_THINK:  if (dj) break;                                                        // 비서가 일하는 중: drawDaijin 이 그린다
+                   eyes.setHeight(24, 24); eyes.setPosition(N); eyes.eyeLyNext = 2; break;   // 생각 중: 조금 가늘어진 채 위로 올라가 머문다 (창 위쪽 가장자리에서 두 줄 아래)
+    case F_SPEAK:  if (!dj) eyes.setMood(HAPPY); eyes.setFramerate(6); break;            // 말하는 중: 아스타는 웃는 눈, 비서는 네모 그대로
     case F_ERROR:  eyes.setMood(TIRED); eyes.setSweat(ON); eyes.setAutoblinker(OFF); break;  // 오류: 지친 눈에 땀
   }
 }
 void faceTick() {                                             // loop() 와 녹음 루프에서 호출: 프레임 그리기 + 상태별 변화
   if (!hasFace) return;
   uint32_t now = millis();
+  if (daijinTurnAt && now - daijinTurnAt > DAIJIN_TURN_MS) { daijinTurnAt = 0; mindDirty = true; }
+  if (mindDirty) {                                            // 누구의 눈인지가 바뀌었다: 지금 얼굴을 그 눈으로 다시 차린다
+    mindDirty = false;
+    Face f = faceState; faceState = (f == F_ERROR) ? F_IDLE : F_ERROR; face(f);
+  }
   if (moodDirty) {                                            // 기분이 바뀌었다: 평소 얼굴이면 다시 그린다 (다른 얼굴이면 돌아올 때 반영)
     moodDirty = false;
     if (faceState == F_IDLE) { faceState = F_ERROR; face(F_IDLE); }
   }
-  if (faceState == F_THINK && now - faceTickAt >= 700) {       // 생각: 왼쪽 위, 오른쪽 위를 번갈아 본다
-    faceTickAt = now; faceFrame = !faceFrame; eyes.setPosition(faceFrame ? NE : NW);
+  if (huhAt) {                                                // 못 알아들었다: 빠르게 두 번 깜빡인다 (0.4초 간격, 그동안만 프레임을 두 배로)
+    if (!faceFrame && now - huhAt > 420) { faceFrame = true; eyes.blink(); }
+    if (now - huhAt > 900) { huhAt = 0; eyes.setFramerate(12); }
   }
-  if (faceState == F_IDLE && moodNow == M_SLEEP && now - faceSince > SLEEP_DARK_MS) faceDarken(true);
+  if (faceState == F_IDLE && moodNow == M_SLEEP && !daijinNow() && now - faceSince > SLEEP_DARK_MS) faceDarken(true);
   if (faceDark) return;                                       // 꺼진 동안에는 그리지 않는다 (I2C 도 쉰다)
-  if ((faceState == F_THINK || faceState == F_SPEAK) && daijinNow()) { drawDaijin(now); return; }
-  unsigned long before = eyes.fpsTimer;
-  eyes.update();                                              // 프레임 간격이 됐을 때만 그린다 (fpsTimer 가 바뀜)
-  if (eyes.fpsTimer != before) oled.flush();
-  if (faceState == F_THINK && now - faceSince > 90000) face(F_IDLE);      // 답이 영영 안 오면 원래 얼굴로
-}
-// 다이진의 눈: 둘러보지도 깜빡이지도 않는다. 일하는 동안에는 빈 틀 안을 막대가 오르내리고, 말하는 동안에는 말소리 크기만큼 높이가 바뀐다.
-// 프레임 간격은 아스타와 같다 (평소 12fps, 말하는 동안 6fps: 재생 중에 I2C 로 나가는 양을 늘리지 않는다).
-void drawDaijin(uint32_t now) {
-  static uint32_t at = 0; static uint16_t lvl = 0;
-  if (now - at < (faceState == F_SPEAK ? 166u : 83u)) return;
-  at = now;
-  oled.clearDisplay();
-  if (faceState == F_SPEAK) {
-    uint16_t pk = playPeak; lvl = pk > lvl ? pk : (uint16_t)((lvl * 3 + pk) / 4);     // 오를 때는 바로, 내릴 때는 천천히
-    int h = 10 + min(EYE_H - 10, (int)(sqrtf((float)lvl) / 4.0f));                    // 소리 크기의 제곱근: 음량 설정이 달라도 움직임이 보인다
-    oled.fillRect(EYE_LX, FACE_H / 2 - h / 2, EYE_W, h, SSD1306_WHITE); oled.fillRect(EYE_RX, FACE_H / 2 - h / 2, EYE_W, h, SSD1306_WHITE);
-  } else {
-    int span = EYE_H - 8 - 6, ph = (now / 60) % (2 * span), y = EYE_Y + 4 + (ph < span ? ph : 2 * span - ph);   // 3초쯤에 한 번 오르내린다
-    for (int x : {EYE_LX, EYE_RX}) {
-      oled.fillRect(x, EYE_Y, EYE_W, EYE_H, SSD1306_WHITE); oled.fillRect(x + 3, EYE_Y + 3, EYE_W - 6, EYE_H - 6, SSD1306_BLACK);
-      oled.fillRect(x + 4, y, EYE_W - 8, 6, SSD1306_WHITE);
+  if (faceState == F_THINK && daijinNow()) { drawDaijin(now); }
+  else {
+    unsigned long before = eyes.fpsTimer;
+    eyes.update();                                            // 프레임 간격이 됐을 때만 그린다 (fpsTimer 가 바뀜)
+    if (eyes.fpsTimer != before) {
+      if (faceState == F_IDLE && moodNow == M_LOW && !daijinNow())                       // 가라앉은 기분: 수평으로 내려온 윗눈꺼풀이 눈의 위쪽 2/5 를 덮는다
+        oled.fillRect(0, 0, 128, EYE_Y + EYE_H * 2 / 5, SSD1306_BLACK);
+      oled.flush();
     }
   }
+  if (faceState == F_THINK && now - faceSince > 90000) face(F_IDLE);      // 답이 영영 안 오면 원래 얼굴로
+}
+// 다이진이 일하는 동안: 눈과 같은 네모들이 같은 간격으로 한 줄을 이뤄 오른쪽으로 흘러간다 (로딩 표시처럼). 눈의 자리에서 시작한다.
+// 화면에는 네모 둘과, 가장자리에 걸린 네모의 일부가 보인다. 15fps: 이 동안에는 재생하는 소리가 없다.
+void drawDaijin(uint32_t now) {
+  static uint32_t at = 0;
+  if (now - at < 66u) return;
+  at = now;
+  const int pitch = EYE_W + EYE_GAP;
+  int off = (int)(((now - faceSince) / 20) % pitch);            // 1초에 50점: 네모 하나의 자리를 1.2초에 건넌다
+  oled.clearDisplay();
+  for (int x = EYE_LX - 2 * pitch + off; x < 128; x += pitch) oled.fillRoundRect(x, EYE_Y, EYE_W, EYE_H, 2, SSD1306_WHITE);
   oled.flush();
 }
 void faceInit() {
@@ -235,12 +255,6 @@ void ringPlayChunk() {                          // 링에서 최대 CHUNK만큼 
   size_t n = ringAvail(); if (!n) return;
   if (n > CHUNK) n = CHUNK;
   size_t off = rr % RING_SZ, tail = RING_SZ - off;
-  uint16_t pk = 0;
-  for (size_t i = 0; i + 1 < n; i += 32) {      // 16샘플에 하나만 본다
-    size_t k = (off + i) % RING_SZ; int16_t v = (int16_t)(ring[k] | (ring[(k + 1) % RING_SZ] << 8));
-    uint16_t a = v < 0 ? (uint16_t)(-(int32_t)v) : (uint16_t)v; if (a > pk) pk = a;
-  }
-  playPeak = pk;
   if (n <= tail) i2sSpk.write(ring + off, n);
   else { i2sSpk.write(ring + off, tail); i2sSpk.write(ring, n - tail); }
   rr += n;
@@ -339,8 +353,15 @@ void onMqtt(char* topic, byte* payload, unsigned int len) {
     if (m != moodNow) { moodNow = m; moodDirty = true; }
     return;
   }
-  if (strcmp(topic, T_CMD) == 0 && len >= 4 && memcmp(payload, "who:", 4) == 0) {       // who:daijin | who:aster (눈 모양만 바꾼다)
+  if (strcmp(topic, T_CMD) == 0 && len >= 4 && memcmp(payload, "who:", 4) == 0) {       // who:daijin | who:aster (이번 한마디의 눈 모양)
     daijinAt = (len == 10 && memcmp(payload + 4, "daijin", 6) == 0) ? (millis() | 1) : 0;
+    mindDirty = true;
+    return;
+  }
+  if (strcmp(topic, T_CMD) == 0 && len >= 5 && memcmp(payload, "mind:", 5) == 0) {      // mind:daijin | mind:aster (누구의 차례인가. 돌려줄 때까지 간다)
+    uint32_t was = daijinTurnAt;
+    daijinTurnAt = (len == 11 && memcmp(payload + 5, "daijin", 6) == 0) ? (millis() | 1) : 0;
+    if (!was != !daijinTurnAt) mindDirty = true;                  // 같은 차례를 다시 알려 온 것이면 얼굴을 건드리지 않는다
     return;
   }
   if (strcmp(topic, T_CMD) == 0) { pendingCmd = ""; for (unsigned i = 0; i < len; i++) pendingCmd += (char)payload[i]; return; }
@@ -757,7 +778,7 @@ void loop() {
   if (!playing && gotLast && ringAvail() == 0) {
     gotLast = false; awaitingSince = 0;
     if (!lastClipEar) softChirp(320.f, 150);    // 대화 모드에서 흘려보낸 소리(소음, 못 알아들은 말)는 조용히 넘어간다
-    idleLed(); face(F_IDLE); if (hasFace && !lastClipEar) eyes.anim_confused();   // 갸웃
+    idleLed(); face(F_IDLE); if (hasFace && !lastClipEar) { huhAt = millis() | 1; eyes.setFramerate(24); eyes.blink(); }   // 못 알아들었다: 두 번 깜빡
     earHoldUntil = millis() + 200;
     WiFi.setSleep(true);
     logf("답할 것 없음 신호 → 대기\n");

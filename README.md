@@ -48,7 +48,7 @@ flowchart LR
 
     subgraph brain["Brain: Linux server (or a Mac)"]
         STT["whisper.cpp server / Groq Whisper API<br/>(STT, Korean)"]
-        AGENT["Claude, streaming<br/>Aster by default<br/>Daijin when called by name"]
+        AGENT["Claude, streaming<br/>Aster by default<br/>Daijin when called or switched to"]
         TTS["Supertonic (on-device) / Edge / ElevenLabs<br/>(sentence by sentence)"]
         SELF[("self layer<br/>episodes · rebuff ledger<br/>drives · memories · persona")]
         STT --> AGENT --> TTS
@@ -133,10 +133,10 @@ The first daijin was an assistant that did what it was told. Somewhere along the
 
 | | Aster | Daijin |
 |---|---|---|
-| When | by default: whatever you say | only a line that starts with its name |
+| When | by default: whatever you say | a line that starts with its name, or every line after "다이진으로 바꿔 줘" (switch to Daijin) until "아스타로 바꿔 줘" or five quiet minutes |
 | Tools | web search and page reading | shell, files, web, home nodes |
 | A self | memories, mood, speaking first, time alone, nightly reflection | none: body readings and the node table only |
-| Eyes | tall and rounded: they blink, look around and carry the mood | squares in the same place: a bar moving inside while it works, a block that follows the loudness of its speech while it talks |
+| Eyes | round: they stay in place, blink and carry the mood in their shape | squares of the same size in the same place, with no mood and no blinking; while it works, a row of squares flows sideways like a loading bar |
 | Sound | | two short notes before it speaks |
 
 Authority runs opposite to autonomy, and it is enforced by the tool list each process is started with rather than by asking. Aster knows the assistant is there and that the home is not in its hands; a line said to the assistant is not heard by Aster. See [docs/design-two-minds.md](docs/design-two-minds.md) and [docs/design-memory.md](docs/design-memory.md).
@@ -157,7 +157,7 @@ Where does Aster's "self" live? Not in the model. It lives next to the brain, in
 ### Status
 
 - **Self layer** running: drives, the rebuff ledger, nightly reflection, follow-ups, mood and time alone; see above.
-- **Face**: two eyes on the OLED. Aster's (RoboEyes) blink and look around when idle, grow when listening, glance up-left and up-right while thinking, smile while speaking, and carry its mood. While the mood is asleep the screen switches off after ten seconds, so the panel does not wear out in a body that is always powered; any change of face brings it back.
+- **Face**: two eyes on the OLED. They stay in place and only their shape changes, since the window of the body is small. Aster's (RoboEyes) are round: they blink when idle, grow when listening, narrow to a dash while the clip is sent, rise a little and narrow while thinking, smile while speaking, blink twice when it could not make out what was said, and carry its mood (a lowered lid when low, drooping lids when tired, closed when asleep). While the mood is asleep the screen switches off after ten seconds, so the panel does not wear out in a body that is always powered; any change of face brings it back.
 
 ---
 
