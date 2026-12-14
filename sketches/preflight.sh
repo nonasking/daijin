@@ -50,7 +50,7 @@ echo "빌드"
 NODES="$(python3 "$VOICE/nodes.py" ids 2>/dev/null | tr ',' ' ')"
 for t in daijin $NODES; do
   [ -n "$ONLY" ] && [ "$ONLY" != "$t" ] && continue
-  if [ "$t" = daijin ]; then build daijin 14-daijin CDCOnBoot=cdc "" || fail=1
+  if [ "$t" = daijin ]; then build daijin 14-daijin CDCOnBoot=cdc,PSRAM=opi "" || fail=1
   else build "$t" 15-home-node "" "-DNODE_NAME=\"$t\" $(python3 "$VOICE/nodes.py" flash "$t")" || fail=1; fi
 done
 [ $fail = 0 ] && echo "점검 통과" || echo "점검 실패: 올리지 말 것"

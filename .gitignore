@@ -50,3 +50,5 @@ secrets.local.txt.bak-*
 
 # 등록한 목소리 녹음 (hearing.py)
 voice/voiceprint/
+voice/.show/
+voice/.eye_shut

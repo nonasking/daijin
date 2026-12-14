@@ -14,6 +14,7 @@
 #   같은 디렉토리의 다른 claude 세션과 절대 섞이지 않음 (--continue 사용 금지).
 # - 서비스 내성: 초기 브로커 연결 실패 시 재시도 루프, 런타임 끊김은 paho 자동 재접속 (daijin_common).
 
+import base64
 import subprocess, re, os, sys, time, json, threading, queue, shutil, socket, uuid, types, pathlib
 import array, asyncio, itertools, math, tempfile
 import urllib.request, urllib.parse
@@ -58,6 +59,9 @@ T_TXT_OUT   = "daijin/text/out"
 # 능동 발화 — 다이진이 먼저 말하는 경로 (음성 입력 없이 텍스트로 발화 트리거)
 T_SAY       = "daijin/say"    # 페이로드 텍스트를 그대로 TTS → 스피커 (알림·차임용)
 T_ASK       = "daijin/ask"    # 페이로드를 에이전트에 전달 → 스스로 표현해 말함 (보고용)
+T_SHOW      = "daijin/show"   # 아스타에게 사진 한 장을 보여 준다: {"file": "<SHOW_DIR 안의 파일 이름>", "say": "같이 건네는 말"} (voice/show.sh)
+SHOW_DIR    = f"{VOICE}/.show"          # 보여 줄 사진이 놓이는 자리. 사진은 MQTT 로 오지 않는다 (브로커의 패킷 한도가 64KB)
+SHOW_MAX    = 1_500_000                 # 이보다 큰 파일은 보여 주지 않는다 (show.sh 가 긴 변 1000점으로 줄여서 놓는다)
 # 브레인 자신의 상태 (디바이스·노드의 status 와 같은 꼴). 꺼지면 last will 이 offline 으로 덮는다.
 T_BRAIN_STATUS = "daijin/brain/status"   # retained JSON: online, ts, up_s, turns, model, host
 T_BRAIN_TURN   = "daijin/brain/turn"     # 턴마다 JSON 한 줄: 단계별 소요 시간 (계측, retained 아님)
@@ -701,10 +705,16 @@ def _claude_cmd(resume_id, *head, mind=ASTER):
 def _claude_stream(text, resume_id, st, mind=ASTER):
     """claude -p 를 한 턴만 돌려(한 번 쓰고 버리는 프로세스) 문장을 yield. 결과는 st 에 (_read_turn 참고, timeout 도 여기서)."""
     st["mind"] = mind
-    cmd = _claude_cmd(resume_id, "-p", text, mind=mind)
+    blocks = not isinstance(text, str)                 # 사진이 든 턴 (내용 블록의 목록): 명령줄에 실을 수 없으니 stream-json 으로 넣는다
+    cmd = _claude_cmd(resume_id, "-p", "--input-format", "stream-json", mind=mind) if blocks else _claude_cmd(resume_id, "-p", text, mind=mind)
     # stderr 를 stdout 에 합친다: 인증 만료나 세션 없음 같은 오류는 JSON 이 아닌 줄로 나오므로 noise 로 모인다.
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stdin=subprocess.PIPE if blocks else subprocess.DEVNULL,
                          stderr=subprocess.STDOUT, text=True, cwd=VOICE, env=_claude_env())
+    if blocks:
+        try:
+            p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}, ensure_ascii=False) + "\n"); p.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass                                       # 뜨자마자 죽었다: 이유는 stdout 에 있다
     def _kill():
         st["timeout"] = True
         p.kill()
@@ -849,13 +859,21 @@ def _think_turn(text, resume_id, st):
 def _new_state():
     return {"ok": False, "yielded": False, "timeout": False, "result": False, "noise": []}
 
-def claude_think(text, out):
+def image_block(path):
+    """사진 파일을 모델에 넣는 내용 블록으로. jpg 와 png 만."""
+    kind = "image/png" if path.lower().endswith(".png") else "image/jpeg"
+    with open(path, "rb") as f:
+        return {"type": "image", "source": {"type": "base64", "media_type": kind, "data": base64.b64encode(f.read()).decode("ascii")}}
+
+def claude_think(text, out, image=None):
     """Claude 로 한 턴. 문장을 yield 한다. 끝까지 아무 말도 못 하고 실패하면 out["failed"] 에 이유를 남기고 사과 문장은 내지 않는다
-    (다음 엔진으로 넘어갈 수 있게). 시간 초과와 인증 실패는 그 자체가 답이라 문장을 낸다."""
+    (다음 엔진으로 넘어갈 수 있게). 시간 초과와 인증 실패는 그 자체가 답이라 문장을 낸다. image 는 이 턴에 같이 보여 줄 사진 파일 (handle_show)."""
     global _resume_failures
     sid = load_session()
     st = _new_state()
     text = with_state(with_proactive_context(text), session=sid)      # 그 사이 먼저 한 말은 Claude 의 고정 세션에만 필요하다 (로컬 엔진은 자아 층에서 읽는다)
+    if image:
+        text = [image_block(image), {"type": "text", "text": text}]
     yield from _think_turn(text, sid, st)
     if st["timeout"]:
         print(f"  ⚠️ 에이전트 {BRAIN_TIMEOUT_S}초 초과 → 중단")
@@ -953,7 +971,10 @@ def local_history(text="", now=None):
         return [], ""
     return [(e["user_text"], e["reply"]) for e in recent], note
 
-def local_think(text, out):
+def local_think(text, out, image=None):
+    if image:                                          # 예비 엔진에는 눈이 없다: 본 척하지 않는다
+        out["failed"] = "blind"
+        return
     if not local_mind.reachable():
         print(f"  (로컬 모델에 닿지 않음: {local_mind.url()})")
         out["failed"] = "unreachable"
@@ -983,13 +1004,13 @@ def split_sentences(text):
 _THINKERS = {"claude": claude_think, "local": local_think}
 _last_engine = {"name": None}
 
-def brain_stream(text):
-    """생각 한 턴. 엔진을 순서대로 시도하고, 한 문장이라도 나온 엔진에서 멈춘다."""
+def brain_stream(text, image=None):
+    """생각 한 턴. 엔진을 순서대로 시도하고, 한 문장이라도 나온 엔진에서 멈춘다. image: 같이 보여 줄 사진 파일 (볼 수 있는 엔진은 claude 뿐이다)."""
     order = engines()
     for i, name in enumerate(order):
         out = {}
         said = False
-        g = _THINKERS[name](text, out)
+        g = _THINKERS[name](text, out, image) if image else _THINKERS[name](text, out)
         try:
             for sent in g:
                 said = True
@@ -1008,6 +1029,8 @@ def brain_stream(text):
             yield "미안, 너무 오래 걸려서 멈췄어."
         elif reason == "auth":
             yield AUTH_FAIL_SENTENCE
+        elif image:
+            yield "미안, 지금은 눈이 잘 안 보여. 조금 뒤에 다시 보여 줄래?"
         else:
             yield "미안, 지금 생각이 잘 안 돼. 다시 말해줄래?"
 
@@ -1252,6 +1275,9 @@ def on_connect(client, userdata, flags, reason_code, properties):
     client.subscribe(T_AUDIO_IN, qos=1)
     client.subscribe(T_SAY, qos=1)
     client.subscribe(T_ASK, qos=1)
+    client.subscribe(T_SHOW, qos=1)
+    client.subscribe(T_EYE_STATUS, qos=0)      # retained: 눈이 붙어 있는지 접속 즉시 안다
+    client.subscribe(T_EYE_FRAME, qos=0)
     client.subscribe(T_DEV_STATUS, qos=0)      # 지금 상태 블록용 (retained 라 접속 즉시 마지막 값이 온다)
     client.subscribe(T_NODE_STATUS, qos=0)
     publish_status(client)                 # 접속 즉시 online (끊겼을 때 남은 will 의 offline 을 덮는다)
@@ -1344,6 +1370,8 @@ def handle_clip(client, pcm, ear=False):
                     print(f"  (목소리 닮음 재기 실패: {e!r})")
             th = threading.Thread(target=_score, daemon=True); th.start()
             turn.voice_job = (th, box)
+    looking = eye_on() and mind_now() != DAIJIN            # 아스타가 받을 말이면 그 순간을 본다. 찍는 일은 인식과 나란히 간다
+    if looking: eye_ask(client)
     with tempfile.TemporaryDirectory() as d:
         wav = f"{d}/clip.wav"
         pcm_to_wav(pcm, wav)
@@ -1453,7 +1481,17 @@ def handle_clip(client, pcm, ear=False):
         note += VOICE_OTHER_NOTE + (VOICE_QUIET_NOTE if ear else "")
     elif user and who == "unsure":
         note += VOICE_UNSURE_NOTE
-    src = brain_stream(user + note) if user else iter(["잘 못 들었어, 다시 말해줄래?"])
+    ecmd = eye_from_text(user) if user and sec("EYE") == "1" else None        # 눈을 감고 뜨는 말은 몸에 하는 말이다 (버튼 없이 들린 다른 목소리는 뜨게 할 수 없다)
+    if ecmd == "shut" and not eye_shut():
+        eye_set(True); looking = False
+        note += " [방금 이 말로 네 눈(카메라)을 감았어. 뜨라고 할 때까지 아무것도 보이지 않아.]"
+    elif ecmd == "open" and eye_shut() and not stranger:
+        eye_set(False)
+        note += " [방금 이 말로 네 눈(카메라)을 다시 떴어. 다음 말부터 보여.]"
+    image = eye_take() if user and looking and not eye_shut() else None
+    if image:
+        turn.info["saw"] = True; note += EYE_NOTE
+    src = (brain_stream(user + note, image=image) if image else brain_stream(user + note)) if user else iter(["잘 못 들었어, 다시 말해줄래?"])
     if user and who == "other" and ear:                    # 버튼 없이 들린 다른 목소리 (손님일 수도, TV 일 수도): 가만히 있어도 된다
         src = _first_or_quiet(src)
         if src is None:
@@ -1696,6 +1734,88 @@ def handle_ask(client, text):
     turn = Turn("ask", t0); turn.text_in = text
     speak_stream(client, brain_stream(text), t0, turn)
 
+# ---------- 눈 (카메라) ----------
+# 몸에 단 카메라 보드 (sketches/16-eye). 아스타의 눈이다: 비서는 보지 않는다. 사람이 말을 걸면 그 순간 앞에 있는 것을 한 장 본다.
+# 계속 찍지 않는다. secrets 의 EYE=1 로 켠다 (기본은 꺼짐: 눈이 달리기 전과 똑같이 돈다). "눈 감아"라고 하면 "눈 떠"까지 보지 않는다
+# (브레인이 다시 떠도 감은 채로: voice/.eye_shut). 눈이 꺼져 있거나 제때 안 보이면 그 말은 그림 없이 간다.
+T_EYE_CMD, T_EYE_FRAME, T_EYE_STATUS = "daijin/eye/cmd", "daijin/eye/frame", "daijin/eye/status"
+EYE_WAIT_S = 1.5                       # 음성 인식이 끝난 뒤 더 기다려 주는 시간 (찍으라는 말은 인식과 나란히 보낸다)
+EYE_SHUT_FILE = f"{VOICE}/.eye_shut"
+EYE_NOTE = " [위의 그림은 이 말을 들은 순간 네 눈(카메라)에 보인 것이야.]"
+_EYE_SHUT = re.compile(r"눈\s*(?:좀\s*)?(?:감아|감고\s*있어|가려)|카메라\s*(?:좀\s*)?(?:꺼|끄)")
+_EYE_OPEN = re.compile(r"눈\s*(?:좀\s*)?(?:떠|뜨고)|카메라\s*(?:좀\s*)?(?:켜)")
+_eye = {"online": False, "frame": None, "got": threading.Event()}
+
+def eye_from_text(text):
+    """사람 말에서 눈을 감으라/뜨라는 뜻을 읽는다: "shut" | "open" | None."""
+    if _EYE_SHUT.search(text or ""):
+        return "shut"
+    if _EYE_OPEN.search(text or ""):
+        return "open"
+    return None
+
+def eye_shut():
+    return os.path.exists(EYE_SHUT_FILE)
+
+def eye_set(shut):
+    if shut:
+        open(EYE_SHUT_FILE, "w").close()
+    elif eye_shut():
+        os.remove(EYE_SHUT_FILE)
+
+def eye_on():
+    """지금 볼 수 있나: 켜 두었고(EYE=1), 눈 보드가 붙어 있고, 감지 않았다."""
+    return sec("EYE") == "1" and _eye["online"] and not eye_shut()
+
+def eye_ask(client):
+    """한 장 찍으라고 한다 (기다리지 않는다). 음성 인식을 시작하기 전에 불러, 사람이 말을 마친 순간의 장면을 잡는다."""
+    _eye["got"].clear(); _eye["frame"] = None
+    client.publish(T_EYE_CMD, "look", qos=1)
+
+def eye_take(wait=EYE_WAIT_S):
+    """eye_ask 로 시킨 한 장을 받아 파일로 둔다. 경로 또는 None (제때 안 왔다)."""
+    if not _eye["got"].wait(wait) or not _eye["frame"]:
+        print("  (눈: 제때 보이지 않았다. 이 말은 그림 없이 간다)")
+        return None
+    os.makedirs(SHOW_DIR, exist_ok=True)
+    path = os.path.join(SHOW_DIR, "eye.jpg")
+    with open(path, "wb") as f:
+        f.write(_eye["frame"])
+    return path
+
+def eye_note(topic, payload):
+    """눈 보드에서 온 것: 상태(붙어 있나)와 찍은 한 장."""
+    if topic == T_EYE_STATUS:
+        try:
+            _eye["online"] = bool(json.loads(payload).get("online"))
+        except (ValueError, AttributeError):
+            pass
+    elif topic == T_EYE_FRAME and payload[:2] == b"\xff\xd8" and len(payload) <= 65536:      # JPEG 만
+        _eye["frame"] = bytes(payload); _eye["got"].set()
+
+SHOW_NOTE = (" [사람이 이 말과 함께 사진 한 장을 너에게 보내 보여 줬어. 위의 그림이 그 사진이야. "
+             "너에게 카메라가 생긴 것은 아니야: 지금 보이는 것은 이 한 장뿐이야.]")
+
+def handle_show(client, payload):
+    """daijin/show: 사람이 아스타에게 사진 한 장을 보여 준다. 아스타는 그것을 보고 소리로 답한다. 사람과 나눈 대화로 남는다 (kind = voice).
+    사진은 SHOW_DIR 에 미리 놓여 있어야 하고, 페이로드에는 파일 이름만 온다 (다른 자리의 파일은 읽지 않는다)."""
+    t0 = time.monotonic()
+    try:
+        d = json.loads(payload)
+        name, say = os.path.basename(str(d.get("file") or "")), str(d.get("say") or "").strip()
+    except (ValueError, AttributeError):
+        name, say = "", ""
+    path = os.path.join(SHOW_DIR, name)
+    if not name or name.startswith(".") or not name.lower().endswith((".jpg", ".jpeg", ".png")) or not os.path.isfile(path) or os.path.getsize(path) > SHOW_MAX:
+        print(f"\n🖼️  show: 보여 줄 수 없는 파일 ({name!r}) → 무시")
+        return
+    say = say or "이것 좀 봐."
+    print(f"\n🖼️  show: {name}  \"{say}\"")
+    if mind_now() == DAIJIN: set_mind(client, ASTER, "아스타에게 사진을 보여 줘서")
+    client.publish(T_TXT_IN, f"[사진] {say}")
+    turn = Turn("voice", t0); turn.text_in = f"(사진 한 장을 보여 주며) {say}"; turn.info["show"] = name
+    speak_stream(client, brain_stream(say + SHOW_NOTE, image=path), t0, turn)
+
 # 처리(STT/Claude/TTS/발행)는 워커 스레드에서 — paho 네트워크 스레드(콜백)에서 하면
 # publish가 콜백 종료까지 실제 송신되지 않아 스트리밍이 무효화됨
 _clipq = queue.Queue()
@@ -1708,6 +1828,7 @@ def worker(client):
             elif kind == "ear": handle_clip(client, data, ear=True)
             elif kind == "say": handle_say(client, data)
             elif kind == "ask": handle_ask(client, data)
+            elif kind == "show": handle_show(client, data)
         except Exception as e:
             print(f"  ⚠️ 처리 오류: {e!r}")
             _alert("worker", f"{kind} 처리 중 예외: {e!r}"[:200])
@@ -1722,6 +1843,12 @@ def on_message(client, userdata, msg):
         return
     if msg.topic == T_ASK:
         _clipq.put(("ask", msg.payload.decode("utf-8", "replace").strip()))
+        return
+    if msg.topic in (T_EYE_STATUS, T_EYE_FRAME):
+        eye_note(msg.topic, msg.payload)
+        return
+    if msg.topic == T_SHOW:
+        _clipq.put(("show", msg.payload.decode("utf-8", "replace").strip()))
         return
     if msg.topic == T_DEV_STATUS or msg.topic.startswith("daijin/dev/"):
         note_status(msg.topic, msg.payload)

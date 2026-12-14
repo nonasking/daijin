@@ -769,6 +769,10 @@ class TestTalkMode(DbCase):
         self.assertIn("대화 모드 켜짐", dm.state_block(time.time()))
 
 
+_REAL_BRAIN_STREAM = dm.brain_stream
+def saved_brain(mod):
+    return _REAL_BRAIN_STREAM
+
 class TestTwoMinds(DbCase):
     """One body, two minds. Aster (the default) has conversation and the web; Daijin, the assistant, comes only when called by name
     and holds the shell and the devices. The line between them is the tool list and the name, not what was asked for."""
@@ -852,6 +856,125 @@ class TestTwoMinds(DbCase):
         dm.set_mind(self.c, dm.DAIJIN, "test")
         dm.handle_ask(self.c, "오래 조용했다")
         self.assertEqual(dm.mind_now(), dm.ASTER); self.assertIn((dm.T_CMD, "mind:aster"), self.c.out)
+
+    def _eye(self, frame=b"\xff\xd8EYE"):
+        """An eye that is switched on and attached, and answers every look with this frame (None = never answers)."""
+        d = self._show_dir(); self.asked = []
+        real = dm.sec
+        for name, val in (("sec", lambda k: "1" if k == "EYE" else real(k)), ("EYE_SHUT_FILE", os.path.join(d, ".eye_shut")), ("EYE_WAIT_S", 0.01)):
+            self.addCleanup(setattr, dm, name, getattr(dm, name)); setattr(dm, name, val)
+        self.addCleanup(dm._eye.update, online=False, frame=None); dm._eye["online"] = True
+        def ask(client):
+            self.asked.append(1); dm._eye["got"].clear(); dm._eye["frame"] = None
+            if frame: dm.eye_note(dm.T_EYE_FRAME, frame)
+        self.addCleanup(setattr, dm, "eye_ask", dm.eye_ask); dm.eye_ask = ask
+        self.seen = []
+        def aster(text, image=None):
+            self.seen.append((text, image and open(image, "rb").read())); yield "응."
+        dm.brain_stream = aster
+        return d
+
+    def test_without_an_eye_nothing_is_asked_of_it(self):
+        self.heard = "안녕"
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertNotIn(dm.T_EYE_CMD, [o[0] for o in self.c.out]); self.assertEqual(self.aster_heard, ["안녕"])
+        self.assertFalse(dm.eye_on())
+
+    def test_aster_sees_one_frame_with_each_line_and_the_assistant_sees_nothing(self):
+        self._eye()
+        self.heard = "이거 뭐 같아?"
+        dm.handle_clip(self.c, b"\0" * 64000)
+        text, saw = self.seen[0]
+        self.assertEqual(saw, b"\xff\xd8EYE"); self.assertIn("네 눈(카메라)에 보인 것", text); self.assertEqual(len(self.asked), 1)
+        self.assertTrue(self.turn.info.get("saw"))
+        self.heard = "다이진, 불 꺼 줘"                                                         # called by name: the frame that was taken is not handed on
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(self.daijin_heard, ["다이진, 불 꺼 줘"]); self.assertEqual(len(self.seen), 1)
+        dm.set_mind(self.c, dm.DAIJIN, "test"); self.heard = "창문 닫아 줘"                      # in the assistant's turn the eye is not even asked
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(len(self.asked), 2); self.assertEqual(len(self.seen), 1)
+
+    def test_a_line_goes_without_a_picture_when_the_eye_does_not_answer_in_time(self):
+        self._eye(frame=None)
+        self.heard = "안녕"
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(self.seen, [("안녕", None)])
+
+    def test_the_eye_can_be_shut_by_voice_and_stays_shut_until_it_is_opened(self):
+        self._eye()
+        for s, want in (("눈 감아", "shut"), ("눈 좀 감고 있어", "shut"), ("카메라 꺼 줘", "shut"), ("눈 떠", "open"), ("카메라 켜 줘", "open"), ("눈이 예쁘네", None), ("", None)):
+            self.assertEqual(dm.eye_from_text(s), want, s)
+        self.heard = "눈 감아"
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertTrue(dm.eye_shut()); self.assertIsNone(self.seen[0][1]); self.assertIn("눈(카메라)을 감았어", self.seen[0][0])
+        self.heard = "지금 뭐 보여?"
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(len(self.asked), 1); self.assertIsNone(self.seen[1][1])               # shut: the eye is not asked at all
+        selfdb.voice_set("me", "m.onnx", 5, b"\0" * 12); self.score = 0.30
+        self.heard = "눈 떠"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)                                       # another voice, without the button, cannot open it
+        self.assertTrue(dm.eye_shut())
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertFalse(dm.eye_shut()); self.assertIn("다시 떴어", self.seen[-1][0])
+
+    def test_only_a_jpeg_from_the_eye_counts_as_a_frame(self):
+        self.addCleanup(dm._eye.update, online=False, frame=None)
+        dm._eye["got"].clear(); dm._eye["frame"] = None
+        dm.eye_note(dm.T_EYE_FRAME, b"<html>not a picture</html>")
+        self.assertFalse(dm._eye["got"].is_set())
+        dm.eye_note(dm.T_EYE_STATUS, b'{"online": true}'); self.assertTrue(dm._eye["online"])
+        dm.eye_note(dm.T_EYE_STATUS, b'{"online": false}'); self.assertFalse(dm._eye["online"])
+
+    def _show_dir(self):
+        d = tempfile.mkdtemp(); self.addCleanup(__import__("shutil").rmtree, d, True)
+        self.addCleanup(setattr, dm, "SHOW_DIR", dm.SHOW_DIR); dm.SHOW_DIR = d
+        with open(os.path.join(d, "me.jpg"), "wb") as f: f.write(b"\xff\xd8JPEG")
+        return d
+
+    def test_a_picture_shown_to_aster_goes_in_with_the_words_and_is_a_conversation(self):
+        d = self._show_dir(); seen = []
+        def aster(text, image=None):
+            seen.append((text, image)); yield "이게 나구나."
+        dm.brain_stream = aster
+        dm.set_mind(self.c, dm.DAIJIN, "test")
+        dm.handle_show(self.c, json.dumps({"file": "me.jpg", "say": "이게 네 모습이야"}))
+        self.assertEqual(seen[0][1], os.path.join(d, "me.jpg")); self.assertTrue(seen[0][0].startswith("이게 네 모습이야"))
+        self.assertIn("카메라가 생긴 것은 아니야", seen[0][0])                                    # aster is told how the picture reached it
+        self.assertEqual(dm.mind_now(), dm.ASTER)                                              # the picture is for aster: the turn goes back
+        self.assertEqual(self.said, ["이게 나구나."]); self.assertIn((dm.T_TXT_IN, "[사진] 이게 네 모습이야"), self.c.out)
+        ep = selfdb.episodes_since(0)[-1]
+        self.assertEqual(ep["kind"], "voice"); self.assertIn("사진 한 장을 보여 주며", ep["user_text"])
+
+    def test_only_a_picture_file_inside_the_show_folder_is_shown(self):
+        d = self._show_dir(); seen = []
+        dm.brain_stream = lambda text, image=None: seen.append(image) or iter(["응."])
+        with open(os.path.join(d, "notes.txt"), "w") as f: f.write("x")
+        outside = os.path.join(os.path.dirname(d), "secret.jpg")
+        with open(outside, "wb") as f: f.write(b"x")
+        self.addCleanup(os.remove, outside)
+        for payload in ('{"file": "../secret.jpg"}', '{"file": "notes.txt"}', '{"file": "gone.jpg"}', '{"file": ""}', "not json", '{"file": "' + outside + '"}'):
+            dm.handle_show(self.c, payload)
+        self.assertEqual(seen, []); self.assertEqual(self.said, [])
+        with open(os.path.join(d, "huge.jpg"), "wb") as f: f.write(b"\0" * (dm.SHOW_MAX + 1))
+        dm.handle_show(self.c, '{"file": "huge.jpg"}')
+        self.assertEqual(seen, [])
+
+    def test_the_picture_reaches_claude_as_an_image_block_and_the_local_engine_says_it_cannot_see(self):
+        d = self._show_dir(); got = []
+        saved = dm._think_turn, dm.engines, dm._THINKERS
+        self.addCleanup(lambda: (setattr(dm, "_think_turn", saved[0]), setattr(dm, "engines", saved[1]), setattr(dm, "_THINKERS", saved[2])))
+        def fake_turn(content, sid, st):
+            got.append(content); st["ok"] = True; yield "봤어."
+        dm._think_turn = fake_turn
+        self.assertEqual(list(dm.claude_think("이거 봐", {}, os.path.join(d, "me.jpg"))), ["봤어."])
+        img, txt = got[0]
+        self.assertEqual((img["type"], img["source"]["media_type"], txt["type"]), ("image", "image/jpeg", "text"))
+        self.assertEqual(__import__("base64").b64decode(img["source"]["data"]), b"\xff\xd8JPEG"); self.assertTrue(txt["text"].startswith("이거 봐"))
+        list(dm.claude_think("그냥 말", {})); self.assertIsInstance(got[1], str)                # without a picture nothing changes
+        out = {}
+        self.assertEqual(list(dm.local_think("이거 봐", out, os.path.join(d, "me.jpg"))), []); self.assertEqual(out["failed"], "blind")
+        dm.engines = lambda: ["local"]
+        self.assertEqual(list(saved_brain(dm)("이거 봐", image=os.path.join(d, "me.jpg"))), ["미안, 지금은 눈이 잘 안 보여. 조금 뒤에 다시 보여 줄래?"])
 
     def test_only_a_line_that_starts_with_the_name_is_a_call(self):
         for s in ("다이진, 불 꺼 줘", "다이진아 레드 돌려", "야 다이진 서버 상태 봐 줘", "다이진", "Daijin, 파일 찾아 줘"):

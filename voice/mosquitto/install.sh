@@ -4,7 +4,7 @@
 # 두 번 돌려도 안전하다(설정은 덮어쓰고, 있는 사용자는 비밀번호를 바꾸지 않는다). 전제:
 #   - MQTT_DOMAIN 의 A 레코드가 이 서버를 가리킨다 (certbot standalone 이 80 포트로 확인한다)
 #   - 80, 8883 이 밖에서 열려 있다 (Hetzner 방화벽을 쓰면 거기서도)
-# 끝나면 brain/device/nodes 비밀번호를 한 번 찍어 준다. 넣는 곳:
+# 끝나면 brain/device/nodes/eye 비밀번호를 한 번 찍어 준다 (이미 있는 계정은 건드리지 않는다: 다시 돌리면 새 계정만 생긴다). 넣는 곳:
 #   브레인: secrets.local.txt 의 MQTT_CLOUD_HOST=$MQTT_DOMAIN, MQTT_CLOUD_USER=brain, MQTT_CLOUD_PASS=…
 #   디바이스·노드: sketches/*/secrets.h 의 MQTT_HOST/MQTT_USER/MQTT_PASS, 다시 플래시
 set -e
@@ -44,7 +44,7 @@ rm -f /etc/mosquitto/conf.d/default.conf 2>/dev/null || true
 # 비밀번호 파일은 root 소유(mosquitto 2.x 가 요구), mosquitto 가 읽을 수 있게 그룹만 준다.
 # 새 비밀번호는 만든 즉시 출력한다: 뒤에서 무엇이 실패해도 해시만 남고 원문을 잃는 일이 없게.
 touch /etc/mosquitto/daijin.passwd; chown root:mosquitto /etc/mosquitto/daijin.passwd; chmod 640 /etc/mosquitto/daijin.passwd
-for u in brain device nodes; do
+for u in brain device nodes eye; do
   if ! grep -q "^$u:" /etc/mosquitto/daijin.passwd; then
     p="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 28)"
     mosquitto_passwd -b /etc/mosquitto/daijin.passwd "$u" "$p"

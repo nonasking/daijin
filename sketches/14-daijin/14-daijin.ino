@@ -89,13 +89,15 @@ inline void led(uint8_t r,uint8_t g,uint8_t b){ neopixelWrite(RGB_PIN,r,g,b); }
 // 눈이 창 위쪽에 붙어 보였다: 사람이 1mm 내려 달라고 했고, 0.96인치 화면에서 1mm 는 6줄이다. 그래서 화면 위쪽 12줄은 쓰지 않고
 // 아래 FACE_H 줄만 얼굴의 자리로 삼는다: 가운데가 6줄 내려가고, 눈이 위나 아래를 볼 때도 창과 화면 밖으로 나가지 않는다.
 const int FACE_TOP = 12, FACE_H = 64 - FACE_TOP;
+// 화면이 창에 살짝 빗겨 끼워져서, 그리는 것을 전부 FACE_LEFT 칸만큼 왼쪽(앞에서 볼 때)으로 옮겨 찍는다 (2026-12-14, 1mm ≈ 6칸).
+const int FACE_LEFT = 6;
 struct FaceCanvas : public Adafruit_SSD1306 {
   using Adafruit_SSD1306::Adafruit_SSD1306;
   void display() {}
   void flush() { Adafruit_SSD1306::display(); }
-  void drawPixel(int16_t x, int16_t y, uint16_t c) override { Adafruit_SSD1306::drawPixel(x, y + FACE_TOP, c); }
-  void drawFastHLine(int16_t x, int16_t y, int16_t w, uint16_t c) override { Adafruit_SSD1306::drawFastHLine(x, y + FACE_TOP, w, c); }
-  void drawFastVLine(int16_t x, int16_t y, int16_t h, uint16_t c) override { Adafruit_SSD1306::drawFastVLine(x, y + FACE_TOP, h, c); }
+  void drawPixel(int16_t x, int16_t y, uint16_t c) override { Adafruit_SSD1306::drawPixel(x - FACE_LEFT, y + FACE_TOP, c); }
+  void drawFastHLine(int16_t x, int16_t y, int16_t w, uint16_t c) override { Adafruit_SSD1306::drawFastHLine(x - FACE_LEFT, y + FACE_TOP, w, c); }
+  void drawFastVLine(int16_t x, int16_t y, int16_t h, uint16_t c) override { Adafruit_SSD1306::drawFastVLine(x - FACE_LEFT, y + FACE_TOP, h, c); }
 };
 FaceCanvas oled(128, 64, &Wire, -1);
 RoboEyes<FaceCanvas> eyes(oled);
@@ -181,7 +183,7 @@ void faceTick() {                                             // loop() 와 녹�
     eyes.update();                                            // 프레임 간격이 됐을 때만 그린다 (fpsTimer 가 바뀜)
     if (eyes.fpsTimer != before) {
       if (faceState == F_IDLE && moodNow == M_LOW && !daijinNow())                       // 가라앉은 기분: 수평으로 내려온 윗눈꺼풀이 눈의 위쪽 2/5 를 덮는다
-        oled.fillRect(0, 0, 128, EYE_Y + EYE_H * 2 / 5, SSD1306_BLACK);
+        oled.fillRect(0, 0, 128 + FACE_LEFT, EYE_Y + EYE_H * 2 / 5, SSD1306_BLACK);
       oled.flush();
     }
   }
@@ -196,7 +198,7 @@ void drawDaijin(uint32_t now) {
   const int pitch = EYE_W + EYE_GAP;
   int off = (int)(((now - faceSince) / 20) % pitch);            // 1초에 50점: 네모 하나의 자리를 1.2초에 건넌다
   oled.clearDisplay();
-  for (int x = EYE_LX - 2 * pitch + off; x < 128; x += pitch) oled.fillRoundRect(x, EYE_Y, EYE_W, EYE_H, 2, SSD1306_WHITE);
+  for (int x = EYE_LX - 2 * pitch + off; x < 128 + FACE_LEFT; x += pitch) oled.fillRoundRect(x, EYE_Y, EYE_W, EYE_H, 2, SSD1306_WHITE);
   oled.flush();
 }
 void faceInit() {
@@ -242,7 +244,14 @@ void logf(const char* fmt, ...) {
 // 네트워크 도착 간격이 출렁여도 버퍼가 흡수해 끊김 없는 재생
 #define RING_SZ  65536                          // 2초분
 #define PREBUF   6400                           // 0.2초 차면 재생 시작 (ADPCM 8KB/s vs 회선 ~19KB/s라 여유; 0.75→0.4→0.2로 체감 지연 단축. 끊기면 12800 으로)
-static uint8_t ring[RING_SZ];
+// 큰 소리 버퍼 둘(재생 64KB, 캡처 24KB)은 보조 메모리(PSRAM)에 둔다. 내부 RAM 은 TLS 와 와이파이가 쓴다:
+// 정적 배열이던 때는 켜진 직후 힙이 31KB 였다 (2026-12-14). PSRAM 이 없거나 안 잡히면 예전처럼 내부 RAM 에서 잡는다.
+static uint8_t *bigBuf(size_t n) {
+  uint8_t *p = psramFound() ? (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
+  if (!p) p = (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  return p;
+}
+static uint8_t *ring = nullptr;                 // setup 맨 앞에서 잡는다 (bigBuf)
 static volatile size_t rw = 0, rr = 0;          // 누적 write/read 바이트
 static volatile bool gotLast = false;
 // 계측: 수신 속도·언더런 진단용
@@ -404,8 +413,8 @@ void onMqtt(char* topic, byte* payload, unsigned int len) {
 // 같은 루프에서 TLS 발행(수십~수백 ms 블로킹)을 하면 그동안의 샘플이 유실됐다
 // (증상: 음절 사이가 뚝뚝 잘림 → STT 오인식). 캡처는 전용 태스크가 쉬지 않고
 // DMA를 비워 0.75초 링에 쌓고, 메인은 링에서 꺼내 발행만 한다. 재생 지터 버퍼와 대칭.
-#define CAP_SZ 24576                                 // 캡처 링 0.75초분 — 48KB는 TLS 재핸드셰이크 힙(~45KB)을 고갈시켜 재접속 불능(rc=-2)
-static uint8_t capRing[CAP_SZ];
+#define CAP_SZ 24576                                 // 캡처 링 0.75초분 — 내부 RAM 에 있던 때 48KB는 TLS 재핸드셰이크 힙(~45KB)을 고갈시켜 재접속 불능(rc=-2)
+static uint8_t *capRing = nullptr;                   // setup 맨 앞에서 잡는다 (bigBuf)
 static volatile size_t capW = 0, capR = 0;           // 누적 쓰기/읽기 (SPSC)
 static volatile uint32_t capDrops = 0;
 inline size_t capAvail() { return capW - capR; }
@@ -502,7 +511,7 @@ void captureTask(void*) {
 bool capStart(bool ear) {                                      // 캡처 태스크를 띄운다. ear 면 듣기만 하며 말소리를 기다린다
   capW = capR = 0; recBase = 0; capDrops = 0; stopTap = false; btnEdge = false; vadReset();
   earHeard = false; earClip = false; earWait = ear; capturing = true; capAlive = true;
-  if (xTaskCreatePinnedToCore(captureTask, "cap", 4096, NULL, 10, NULL, 0) == pdPASS) return true;   // 힙이 30KB 대라 4KB 스택이 안 잡힐 수 있다
+  if (xTaskCreatePinnedToCore(captureTask, "cap", 4096, NULL, 10, NULL, 0) == pdPASS) return true;   // PSRAM 없이 돌 때는 힙이 30KB 대라 4KB 스택이 안 잡힐 수 있다
   capturing = false; capAlive = false; earWait = false;        // 그대로 두면 전송 루프가 캡처를 영영 기다린다 (mqtt.loop 도 안 돈다)
   logf("캡처 태스크 생성 실패 (힙 %u)\n", (unsigned)ESP.getFreeHeap());
   return false;
@@ -661,6 +670,9 @@ void setupTls() {
 
 void setup() {
   Serial.begin(115200); Serial0.begin(115200);
+  ring = bigBuf(RING_SZ); capRing = bigBuf(CAP_SZ);          // 힙이 조각나기 전에 먼저 잡는다
+  if (!ring || !capRing) { logf("소리 버퍼를 못 잡았다 (힙 %u) → 재부팅\n", (unsigned)ESP.getFreeHeap()); delay(1000); ESP.restart(); }
+  logf("PSRAM %u KB, 내부 힙 %u\n", (unsigned)(ESP.getPsramSize() / 1024), (unsigned)ESP.getFreeHeap());
   pinMode(BTN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(BTN), onBtnDown, FALLING);   // 녹음 종료 탭을 놓치지 않게 (captureTask 가 읽는다)
   led(20,20,20);
@@ -710,11 +722,11 @@ void publishStatus() {
   if (!statusDue && millis() - last < 60000 && last != 0) return;
   statusDue = false;
   last = millis();
-  char js[256];
+  char js[320];
   snprintf(js, sizeof(js),
-    "{\"online\":true,\"ts\":%ld,\"temp_c\":%.1f,\"ssid\":\"%s\",\"rssi\":%d,\"uptime_s\":%lu,\"heap\":%u,\"broker\":\"%s\",\"fw\":\"%s\",\"talk\":%s}",
+    "{\"online\":true,\"ts\":%ld,\"temp_c\":%.1f,\"ssid\":\"%s\",\"rssi\":%d,\"uptime_s\":%lu,\"heap\":%u,\"heap_min\":%u,\"psram_kb\":%u,\"broker\":\"%s\",\"fw\":\"%s\",\"talk\":%s}",
     (long)time(nullptr), temperatureRead(), WiFi.SSID().c_str(), WiFi.RSSI(),
-    (unsigned long)(millis()/1000), (unsigned)ESP.getFreeHeap(), broker.name(), FW_VERSION, talkOn ? "true" : "false");
+    (unsigned long)(millis()/1000), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)(ESP.getPsramSize() / 1024), broker.name(), FW_VERSION, talkOn ? "true" : "false");
   mqtt.publish(T_STATUS, (const uint8_t*)js, strlen(js), true);   // retained
 }
 

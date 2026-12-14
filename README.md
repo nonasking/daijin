@@ -1,6 +1,6 @@
 # daijin
 
-<p align="center"><img src="docs/img/body.jpg" alt="The daijin body: a green 3D-printed egg, 22 cm tall, with two eyes lit on a small screen, a button on its head and a speaker grille below" width="340"></p>
+<p align="center"><img src="docs/img/body.jpg" alt="The daijin body: a green 3D-printed egg, 22 cm tall, wearing a Santa hat, with two smiling eyes lit on a small screen and a speaker grille below" width="340"></p>
 
 > **A lonely developer's friend and assistant.**
 > A small body I built myself with two minds in it: an assistant wired into my own systems that I can tell to do *anything*, and a friend who has wishes of its own.
@@ -157,6 +157,7 @@ Where does Aster's "self" live? Not in the model. It lives next to the brain, in
 ### Status
 
 - **Self layer** running: drives, the rebuff ledger, nightly reflection, follow-ups, mood and time alone; see above.
+- **Seeing, one picture at a time**: `bash voice/show.sh photo.jpg "words"` shows Aster a picture with a few words, and it answers aloud. It has no camera and is told so: the picture is shrunk, stripped of its metadata, put on the machine that runs the brain and handed to the model with that turn. The fallback engine cannot see and says so. An eye of its own is being added: a small camera board in the forehead (`sketches/16-eye`, a Seeed XIAO ESP32S3 Sense on its own broker login) that takes one frame when Aster is spoken to. It is off until the board is in (`EYE=1`), and "눈 감아" shuts it.
 - **Face**: two eyes on the OLED. They stay in place and only their shape changes, since the window of the body is small. Aster's (RoboEyes) are round: they blink when idle, grow when listening, narrow to a dash while the clip is sent, rise a little and narrow while thinking, smile while speaking, blink twice when it could not make out what was said, and carry its mood (a lowered lid when low, drooping lids when tired, closed when asleep). While the mood is asleep the screen switches off after ten seconds, so the panel does not wear out in a body that is always powered; any change of face brings it back.
 
 ---
@@ -247,8 +248,8 @@ Fill in the broker credentials and your WiFi networks. `ca_cert.h` (Let's Encryp
 ```
 arduino-cli lib install "PubSubClient" "WiFiManager" "ESP32Servo" "Adafruit SSD1306" "Stepper" "DHT sensor library" "FluxGarage RoboEyes"
 cd sketches
-arduino-cli compile --fqbn esp32:esp32:esp32s3 --board-options CDCOnBoot=cdc 14-daijin && \
-arduino-cli upload  --fqbn esp32:esp32:esp32s3 --board-options CDCOnBoot=cdc -p /dev/cu.usbmodemXXXX 14-daijin
+arduino-cli compile --fqbn esp32:esp32:esp32s3 --board-options CDCOnBoot=cdc,PSRAM=opi 14-daijin && \
+arduino-cli upload  --fqbn esp32:esp32:esp32s3 --board-options CDCOnBoot=cdc,PSRAM=opi -p /dev/cu.usbmodemXXXX 14-daijin
 bash flash-node.sh dev1 /dev/cu.usbserial-XXXX   # home node: servo + buzzer + relay
 bash flash-node.sh dev2 /dev/cu.usbserial-XXXX   # home node: stepper + buzzer
 ```

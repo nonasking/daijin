@@ -13,6 +13,13 @@ topic read  daijin/cmd
 topic read  daijin/mood
 topic write daijin/ota
 
+# 눈(카메라 보드, sketches/16-eye)은 찍은 한 장을 올리고 명령을 읽는다. 따로 계정을 둔다: 노드의 비밀번호로는 아스타가 보는 것을 지어 올릴 수 없게.
+user eye
+topic write daijin/eye/frame
+topic write daijin/eye/state
+topic write daijin/eye/status
+topic read  daijin/eye/cmd
+
 # 홈 노드는 자기들 토픽만, 그것도 이름을 하나하나 적는다 (2026-11-01). daijin/dev/# 를 통째로 주면 노드 비밀번호로
 # daijin/dev/<아무 글>/status 를 retained 로 올려 그 이름이 브레인의 상태 블록과 initiative 의 ask 에 실렸고,
 # 다른 노드의 cmd 에 ota 명령을 보낼 수도 있었다. 이제 노드는 상태·ACK·이벤트를 쓰고 명령은 읽기만 한다.

@@ -22,7 +22,7 @@ case "$TARGET" in
     FLAGS="-DNODE_NAME=\"$TARGET\" -DFW_VERSION=\"$FWV\" $(python3 "$VOICE/nodes.py" flash "$TARGET") $NETF ${EXTRA_FLAGS:-}"
     T_CMD="daijin/dev/$TARGET/cmd"; T_STATUS="daijin/dev/$TARGET/status"; T_RESULT="daijin/dev/$TARGET/state" ;;
   daijin)
-    SKETCH=14-daijin; OPTS=(--board-options CDCOnBoot=cdc)
+    SKETCH=14-daijin; OPTS=(--board-options CDCOnBoot=cdc,PSRAM=opi)
     FLAGS="-DFW_VERSION=\"$FWV\" ${EXTRA_FLAGS:-}"
     T_CMD="daijin/cmd"; T_STATUS="daijin/status"; T_RESULT="daijin/ota" ;;
   *) echo "대상은 dev1|dev2|daijin"; exit 1 ;;
