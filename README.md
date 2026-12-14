@@ -1,6 +1,6 @@
 # daijin
 
-<p align="center"><img src="docs/img/body.jpg" alt="The daijin body: a green 3D-printed egg, 22 cm tall, wearing a Santa hat, with two smiling eyes lit on a small screen and a speaker grille below" width="340"></p>
+<p align="center"><img src="docs/img/body-santa.jpg" alt="The daijin body: a green 3D-printed egg, 22 cm tall, wearing a Santa hat, with two smiling eyes lit on a small screen and a speaker grille below" width="340"></p>
 
 > **A lonely developer's friend and assistant.**
 > A small body I built myself with two minds in it: an assistant wired into my own systems that I can tell to do *anything*, and a friend who has wishes of its own.
