@@ -1,5 +1,6 @@
 // 14-daijin — AI 음성 대화 친구 디바이스 (Phase 2)
-// BOOT 을 한 번 누르면 녹음 시작. 말이 끝나면(1.5초 무음) 알아서 끝나고, 한 번 더 눌러도 끝 (최소 1초, 20초에서 자동 컷)
+// 평소에는 대기(잠)다: 듣지 않고 화면도 꺼져 있다. BOOT 을 짧게 누르면 깨어나 버튼 없이 듣고, 다시 누르면 잔다 (2026-12-22).
+// BOOT 을 1초 길게 누르면 깨우지 않고 한마디만 녹음한다. 말이 끝나면(1.5초 무음) 알아서 끝나고, 한 번 더 눌러도 끝 (최소 1초, 20초에서 자동 컷)
 // → IMA ADPCM 청크로 HiveMQ 발행(daijin/audio/in)
 // 브레인 답(daijin/audio/out ADPCM 청크)을 받는 대로 지터 버퍼를 거쳐 스피커로 스트리밍 재생
 // 프로토콜: docs/chunking-protocol.md — [clipId:1][seq:2 BE][flags:1 (bit0=마지막, bit1=ADPCM)][ADPCM<=2048B]
@@ -15,7 +16,6 @@
 #include <PubSubClient.h>
 #include <ESP_I2S.h>
 #include <time.h>
-#include <Preferences.h>   // 사람이 정한 듣기 상태를 재부팅 너머로 기억한다 (NVS)
 #include "secrets.h"     // WIFI_SSID/PASS, MQTT_HOST/PORT/USER/PASS
 #include "ca_cert.h"     // ISRG Root X1 (Let's Encrypt)
 #include "tls_time.h"    // 시계 맞추기: NTP, 막히면 HTTP Date (인증서 검증을 끄지 않기 위해)
@@ -62,7 +62,7 @@ bool playing = false;
 bool statusDue = false;   // true 면 다음 loop 에서 상태를 바로 발행 (접속 직후)
 
 inline void led(uint8_t r,uint8_t g,uint8_t b){ neopixelWrite(RGB_PIN,r,g,b); }
-#define LED_IDLE led(0,5,0)                     // 은은한 초록 = 대기(살아있음)
+#define LED_IDLE led(0,5,0)                     // 은은한 초록 = 대기(잠. 전원은 들어와 있다)
 
 // ---------- 얼굴: SSD1306 128x64 I2C OLED (SDA=8, SCL=9, 주소 0x3C) ----------
 // 눈 두 개가 전부다(FluxGarage RoboEyes: 깜빡임·시선 이동·표정을 프레임마다 보간해 그린다). 파이프라인 단계는 눈으로 말한다.
@@ -72,8 +72,10 @@ inline void led(uint8_t r,uint8_t g,uint8_t b){ neopixelWrite(RGB_PIN,r,g,b); }
 //   아스타: 듣는 중 = 커진다. 보내는 중 = "-" 처럼 가늘게 뜬다. 생각 중 = 조금 가늘어진 채 위로 올라간다 (눈을 위로 뜨고 골똘히).
 //           가라앉은 기분 = 윗눈꺼풀이 수평으로 반쯤 내려온다. 못 알아들었을 때 = 빠르게 두 번 깜빡인다.
 //   다이진: 평소에는 깜빡이지 않는다. 말하는 동안에도 네모 그대로다. 일하는 동안에만 로딩 표시처럼 네모들이 한 줄로 옆으로 흘러간다 (drawDaijin).
-// 네모가 되는 때는 둘이다. "mind:daijin": 사람이 차례를 비서에게 넘겼다. "mind:aster" 가 올 때까지 어떤 얼굴이든 네모다.
-// "who:daijin": 이름으로 부른 한마디. 그 답을 생각하고 말하는 동안만 네모이고, 말이 끝나면 스스로 아스타의 눈으로 돌아간다.
+// 기본은 비서의 네모 눈이다 (2026-12-22, 사람의 결정: 평소에 받는 쪽이 다이진). 브레인이 "mind:aster" 를 보내면 아스타의 눈이 되고
+// "mind:daijin" 이 올 때까지 간다. 차례의 주인은 브레인이다: 깨어날 때와 차례가 바뀔 때마다 알려 온다.
+// "who:daijin": 아스타의 차례에 이름으로 부른 한마디. 그 답을 생각하고 말하는 동안만 네모이고, 말이 끝나면 스스로 아스타의 눈으로 돌아간다.
+// 대기(잠)일 때는 누구의 눈이든 감았다가 화면이 꺼진다. 대기 중에 말이 나오면(먼저 건 말, 알림) 그동안만 켜진다.
 // OLED가 안 꽂혀 있으면 자동으로 건너뛴다(hasFace=false).
 // 프레임마다 I2C로 1KB(≈25ms)가 나가므로 프레임 수를 상태별로 묶는다: 평소 12fps, 말하거나 올리는 동안 6fps(예전 입 애니메이션과 같은 간격,
 // 언더런 0회 실측). 그 사이 loop() 는 막히지 않는다(update 는 간격이 안 됐으면 바로 돌아온다).
@@ -89,8 +91,9 @@ inline void led(uint8_t r,uint8_t g,uint8_t b){ neopixelWrite(RGB_PIN,r,g,b); }
 // 눈이 창 위쪽에 붙어 보였다: 사람이 1mm 내려 달라고 했고, 0.96인치 화면에서 1mm 는 6줄이다. 그래서 화면 위쪽 12줄은 쓰지 않고
 // 아래 FACE_H 줄만 얼굴의 자리로 삼는다: 가운데가 6줄 내려가고, 눈이 위나 아래를 볼 때도 창과 화면 밖으로 나가지 않는다.
 const int FACE_TOP = 12, FACE_H = 64 - FACE_TOP;
-// 화면이 창에 살짝 빗겨 끼워져서, 그리는 것을 전부 FACE_LEFT 칸만큼 왼쪽(앞에서 볼 때)으로 옮겨 찍는다 (2026-12-14, 1mm ≈ 6칸).
-const int FACE_LEFT = 6;
+// 화면이 창에 빗겨 끼워졌을 때는 그리는 것을 전부 FACE_LEFT 칸만큼 왼쪽(앞에서 볼 때)으로 옮겨 찍는다 (1mm ≈ 6칸).
+// 2026-12-14 에 6 으로 뒀다가 12-15 에 오른쪽으로 1mm 되돌려 0 이다. 다시 빗기면 이 숫자만 바꾼다 (오른쪽은 음수).
+const int FACE_LEFT = 0;
 struct FaceCanvas : public Adafruit_SSD1306 {
   using Adafruit_SSD1306::Adafruit_SSD1306;
   void display() {}
@@ -115,15 +118,17 @@ const int EYE_BIG = 38;                                       // 듣는 동안�
 const int EYE_LX = (128 - (2 * EYE_W + EYE_GAP)) / 2, EYE_RX = EYE_LX + EYE_W + EYE_GAP, EYE_Y = (FACE_H - EYE_H) / 2;   // 얼굴 자리(FACE_H) 안의 좌표
 volatile uint32_t daijinAt = 0;                               // 비서가 이번 말을 받았다고 들은 때 (0 = 아스타). 수신 콜백이 적는다
 const uint32_t DAIJIN_HOLD_MS = 100000;                       // 이 안에 답이 안 오면 잊는다 (THINK 의 90초보다 조금 길게)
-volatile uint32_t daijinTurnAt = 0;                           // 비서의 차례라고 마지막으로 들은 때 (0 = 아스타의 차례). 브레인이 비서의 말마다 다시 알린다
-const uint32_t DAIJIN_TURN_MS = 420000;                       // 브레인은 5분 조용하면 차례를 돌려준다. 그 소식을 못 들었어도 7분이면 스스로 돌아간다
+volatile bool turnDaijin = true;                              // 누구의 차례인가. 기본은 비서 (브레인의 mind:... 가 바꾼다)
+extern bool talkOn;                                           // 깨어 있나 (아래 대화 모드에서 정의). false = 대기(잠)
 volatile bool mindDirty = false;                              // 누구의 눈인지가 바뀌었다: faceTick 이 지금 얼굴을 다시 차린다
 uint32_t huhAt = 0;                                           // 못 알아들었다는 깜빡임을 시작한 때 (0 = 아님)
-bool daijinNow() { uint32_t a = daijinAt; return daijinTurnAt || (a && millis() - a < DAIJIN_HOLD_MS); }
+bool daijinNow() { uint32_t a = daijinAt; return turnDaijin || (a && millis() - a < DAIJIN_HOLD_MS); }
 // 자는 동안에는 화면을 끈다 (2026-12-10). OLED 는 켜져 있는 시간만큼 어두워지는 부품이라, 몸을 닫고 늘 켜 두면 눈 자리가 먼저 닳는다.
 // 감은 눈을 잠깐 보여 준 뒤에 끄고, 얼굴이 바뀌면(말을 걸거나 기분이 바뀌면) 바로 다시 켠다.
 const uint32_t SLEEP_DARK_MS = 10000;
+const uint32_t STANDBY_DARK_MS = 2500;                        // 대기로 들어가면 감은 눈을 이만큼 보여 주고 끈다
 bool faceDark = false;
+bool faceKeepDark = false;                                    // 대기 중에 꺼진 화면은 눈 모양이나 기분이 바뀌어도 켜지 않는다 (faceAgain)
 void faceDarken(bool dark) {
   if (!hasFace || faceDark == dark) return;
   faceDark = dark; oled.ssd1306_command(dark ? SSD1306_DISPLAYOFF : SSD1306_DISPLAYON);
@@ -133,7 +138,7 @@ void face(Face f) {
   if (!hasFace || faceState == f) return;
   if (f == F_LISTEN || (f == F_IDLE && (faceState == F_SPEAK || faceState == F_THINK))) daijinAt = 0;   // 비서의 한마디가 끝났다, 또는 새 말을 듣는다 → 아스타
   faceState = f; faceSince = millis(); faceFrame = false; faceTickAt = 0; huhAt = 0;
-  faceDarken(false);                                          // 어떤 얼굴로든 바뀌면 화면부터 켠다
+  if (!faceKeepDark) faceDarken(false);                       // 어떤 얼굴로든 바뀌면 화면부터 켠다
   // 상태마다 한 번만 정한다. 이후 프레임은 RoboEyes 가 여기서 정한 목표로 눈을 움직인다.
   eyes.setIdleMode(OFF); eyes.setCuriosity(OFF); eyes.setSweat(OFF); eyes.setMood(DEFAULT);
   bool dj = daijinNow();                                      // 비서의 눈: 같은 자리 같은 크기, 모서리만 각지고 기분이 없다
@@ -142,6 +147,7 @@ void face(Face f) {
   eyes.setFramerate(12);
   switch (f) {
     case F_IDLE:                                                                         // 가운데에 머물며 가끔 깜빡인다 (2026-12-10, 사람의 결정: 둘러보지 않는다). 기분이 여기에 스민다
+      if (!talkOn) { eyes.setHeight(4, 4); eyes.setBorderradius(2, 2); eyes.setAutoblinker(OFF); break; }   // 대기: 감은 눈 (곧 화면이 꺼진다)
       if (dj) { eyes.setAutoblinker(OFF); break; }                                       // 비서: 깜빡이지 않고 그대로 있다
       switch (moodNow) {
         case M_HAPPY: eyes.setMood(HAPPY); break;                                                      // 웃는 눈
@@ -159,30 +165,33 @@ void face(Face f) {
     case F_ERROR:  eyes.setMood(TIRED); eyes.setSweat(ON); eyes.setAutoblinker(OFF); break;  // 오류: 지친 눈에 땀
   }
 }
+void faceAgain() {                                            // 지금 얼굴을 다시 차린다 (눈의 주인이나 기분이 바뀌었다)
+  Face f = faceState;
+  faceKeepDark = faceDark && f == F_IDLE && !talkOn;          // 대기로 꺼 둔 화면은 그대로 둔다
+  faceState = (f == F_ERROR) ? F_IDLE : F_ERROR; face(f);
+  faceKeepDark = false;
+}
 void faceTick() {                                             // loop() 와 녹음 루프에서 호출: 프레임 그리기 + 상태별 변화
   if (!hasFace) return;
   uint32_t now = millis();
-  if (daijinTurnAt && now - daijinTurnAt > DAIJIN_TURN_MS) { daijinTurnAt = 0; mindDirty = true; }
-  if (mindDirty) {                                            // 누구의 눈인지가 바뀌었다: 지금 얼굴을 그 눈으로 다시 차린다
-    mindDirty = false;
-    Face f = faceState; faceState = (f == F_ERROR) ? F_IDLE : F_ERROR; face(f);
-  }
+  if (mindDirty) { mindDirty = false; faceAgain(); }          // 누구의 눈인지가 바뀌었다: 지금 얼굴을 그 눈으로 다시 차린다
   if (moodDirty) {                                            // 기분이 바뀌었다: 평소 얼굴이면 다시 그린다 (다른 얼굴이면 돌아올 때 반영)
     moodDirty = false;
-    if (faceState == F_IDLE) { faceState = F_ERROR; face(F_IDLE); }
+    if (faceState == F_IDLE) faceAgain();
   }
   if (huhAt) {                                                // 못 알아들었다: 빠르게 두 번 깜빡인다 (0.4초 간격, 그동안만 프레임을 두 배로)
     if (!faceFrame && now - huhAt > 420) { faceFrame = true; eyes.blink(); }
     if (now - huhAt > 900) { huhAt = 0; eyes.setFramerate(12); }
   }
-  if (faceState == F_IDLE && moodNow == M_SLEEP && !daijinNow() && now - faceSince > SLEEP_DARK_MS) faceDarken(true);
+  if (faceState == F_IDLE && !talkOn) { if (now - faceSince > STANDBY_DARK_MS) faceDarken(true); }             // 대기: 감은 눈을 잠깐 보이고 끈다
+  else if (faceState == F_IDLE && moodNow == M_SLEEP && !daijinNow() && now - faceSince > SLEEP_DARK_MS) faceDarken(true);
   if (faceDark) return;                                       // 꺼진 동안에는 그리지 않는다 (I2C 도 쉰다)
   if (faceState == F_THINK && daijinNow()) { drawDaijin(now); }
   else {
     unsigned long before = eyes.fpsTimer;
     eyes.update();                                            // 프레임 간격이 됐을 때만 그린다 (fpsTimer 가 바뀜)
     if (eyes.fpsTimer != before) {
-      if (faceState == F_IDLE && moodNow == M_LOW && !daijinNow())                       // 가라앉은 기분: 수평으로 내려온 윗눈꺼풀이 눈의 위쪽 2/5 를 덮는다
+      if (faceState == F_IDLE && talkOn && moodNow == M_LOW && !daijinNow())             // 가라앉은 기분: 수평으로 내려온 윗눈꺼풀이 눈의 위쪽 2/5 를 덮는다
         oled.fillRect(0, 0, 128 + FACE_LEFT, EYE_Y + EYE_H * 2 / 5, SSD1306_BLACK);
       oled.flush();
     }
@@ -328,17 +337,16 @@ void ringPush16(int16_t s) {
 static volatile bool capturing = false;          // 마이크가 열려 있나 (captureTask). 녹음 루프와 아래 수신 콜백이 같이 본다
 
 // ---------- 대화 모드 ----------
-// 버튼 없이 주고받는 상태. 사람이 켜고 끈다: BOOT 을 1초 길게 누르거나, 말로("얘기 좀 하자" / "대화 끝": 브레인이 daijin/cmd 에
+// 깨어서 버튼 없이 주고받는 상태. 꺼져 있으면 대기(잠)다. 사람이 켜고 끈다: BOOT 을 짧게 누르거나, 말로("대화 끝": 브레인이 daijin/cmd 에
 // talk:on|off 를 보낸다). 켜져 있는 동안 평소 LED 가 초록 대신 보라색이고 status 의 talk 로 보인다.
-// 켜진 것이 기본이다 (2026-12-10, 사람의 결정: 몸을 입은 뒤로는 버튼보다 그냥 말을 거는 쪽이 자연스럽다). 사람이 끄면 꺼진 채로, 켜면 켜진 채로
-// 재부팅을 넘긴다 (NVS 의 talk). 처음 켠 보드는 켜진 상태로 시작한다.
+// 꺼진 것(대기)이 기본이다 (2026-12-22, 사람의 결정). 켜지면 늘 대기로 시작한다. 12-10 부터 12-22 까지는 켜진 것이 기본이었다.
 // 동작: 한가할 때(재생도, 답 기다리기도 아닐 때) 마이크를 열어 0.75초 링에 덮어쓰며 듣기만 한다. 이 동안의 소리는 기기 밖으로 나가지 않는다.
 //   말소리가 EAR_SPEECH_MS 이어지면 그 직전 0.5초부터 클립으로 보낸다 (flags bit2). 말 끝은 TALK_SILENCE_MS 로 짧게 본다:
 //   버튼 녹음의 1.5초는 주고받기엔 길다. 답이 재생되는 동안과 그 뒤 EAR_HOLD_MS 는 귀를 닫는다 (자기 목소리를 다시 듣지 않게).
 //   그래서 말로는 끼어들 수 없다: 다이진이 말하는 중에 탭하면 그 말을 끊고 바로 듣는다.
-//   스스로 끝나지 않는다. 예전에는 2분 조용하면 껐지만(켜 둔 걸 잊어도 계속 듣고 있지 않게), 이제는 듣는 것이 평소 상태다: 보라색 LED 가 그 표시다.
-bool talkOn = false;                             // 사람이 정한 상태. setup 이 NVS 에서 읽는다 (없으면 켜짐)
-Preferences prefs;
+//   스스로 켜지거나 꺼지지 않는다. 평소는 대기(듣지 않는다)이고 사람이 버튼을 짧게 눌러 깨우고 재운다 (2026-12-22: 늘 듣던 동안
+//   방의 소리가 하루 200~280개 클립이 됐다). 깨어 있는 표시는 보라색 LED 와 켜진 눈이다.
+bool talkOn = false;                             // 깨어서 버튼 없이 듣는 중인가. 켜지면 늘 대기(false)로 시작한다: 평소가 대기다 (2026-12-22)
 static volatile bool earClip = false;            // 지금 녹음은 대화 모드가 스스로 들은 것 (말 끝을 짧게 본다)
 int rxClip = -1;                                 // 받고 있는(재생 중인) 클립 id: 탭으로 끊을 때 남은 청크를 버리려고
 static volatile bool earWait = false;            // 귀를 열고 말소리를 기다리는 중 (아직 보내지 않는다)
@@ -352,7 +360,7 @@ const uint32_t EAR_HOLD_MS = 600;
 #ifndef TALK_SILENCE_MS
 #define TALK_SILENCE_MS 800                      // 대화 모드의 말 끝 (생각하다 쉬는 틈에 잘리면 늘릴 것: 실측 쉼은 최대 1.4초였다)
 #endif
-#define LED_EARS led(6,0,10)                     // 은은한 보라 = 대기 + 대화 모드
+#define LED_EARS led(6,0,10)                     // 은은한 보라 = 깨어서 듣는 중
 static int droppingClip = -1;                    // 녹음 중에 시작해서 버리는 중인 재생 클립의 id (-1 = 없음)
 
 void onMqtt(char* topic, byte* payload, unsigned int len) {
@@ -367,10 +375,10 @@ void onMqtt(char* topic, byte* payload, unsigned int len) {
     mindDirty = true;
     return;
   }
-  if (strcmp(topic, T_CMD) == 0 && len >= 5 && memcmp(payload, "mind:", 5) == 0) {      // mind:daijin | mind:aster (누구의 차례인가. 돌려줄 때까지 간다)
-    uint32_t was = daijinTurnAt;
-    daijinTurnAt = (len == 11 && memcmp(payload + 5, "daijin", 6) == 0) ? (millis() | 1) : 0;
-    if (!was != !daijinTurnAt) mindDirty = true;                  // 같은 차례를 다시 알려 온 것이면 얼굴을 건드리지 않는다
+  if (strcmp(topic, T_CMD) == 0 && len >= 5 && memcmp(payload, "mind:", 5) == 0) {      // mind:daijin | mind:aster (누구의 차례인가. 다음 소식까지 간다)
+    bool was = turnDaijin;
+    turnDaijin = !(len == 10 && memcmp(payload + 5, "aster", 5) == 0);   // 모르는 값이면 기본(비서)
+    if (was != turnDaijin) mindDirty = true;                      // 같은 차례를 다시 알려 온 것이면 얼굴을 건드리지 않는다
     return;
   }
   if (strcmp(topic, T_CMD) == 0) { pendingCmd = ""; for (unsigned i = 0; i < len; i++) pendingCmd += (char)payload[i]; return; }
@@ -526,12 +534,13 @@ bool busyNow() { return playing || gotLast || ringAvail() > 0 || awaitingSince; 
 void idleLed() { if (talkOn) LED_EARS; else LED_IDLE; }
 void talkSet(bool on, const char* how) {
   earClose();
-  talkOn = on; prefs.putBool("talk", on);
-  logf("대화 모드 %s (%s)\n", on ? "켬" : "끔", how);
+  talkOn = on;
+  logf("%s (%s)\n", on ? "깨어남: 버튼 없이 듣는다" : "대기: 듣지 않는다", how);
   if (on) { tone16(660.f, 5000, 90); hush(40); tone16(880.f, 5000, 120); }     // 올라가는 두 음 = 켬
   else    { tone16(880.f, 5000, 90); hush(40); tone16(660.f, 5000, 120); }     // 내려가는 두 음 = 끔
   hush(32);
   idleLed(); statusDue = true; earHoldUntil = millis() + EAR_HOLD_MS;
+  if (hasFace) { faceState = F_ERROR; face(F_IDLE); }          // 깨어나면 화면이 켜지고 눈을 뜬다. 대기로 가면 눈을 감고 곧 꺼진다
 }
 
 void recordAndPublish(bool ear) {                      // ear: 대화 모드가 말소리를 들었다 (캡처는 이미 돌고 있다)
@@ -677,7 +686,6 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(BTN), onBtnDown, FALLING);   // 녹음 종료 탭을 놓치지 않게 (captureTask 가 읽는다)
   led(20,20,20);
   faceInit();                                    // OLED 있으면 얼굴, 없으면 조용히 생략
-  prefs.begin("daijin", false); talkOn = prefs.getBool("talk", true);   // 듣는 것이 기본. 사람이 꺼 뒀으면 꺼진 채로 시작한다
 
   // WIFI_ONLY=1(집)|2(핫스팟) 빌드 플래그로 한 망만 등록 가능. 촬영 때 메인은 집 와이파이에 고정해야
   // 노드들과 다른 망이 된다 (2026-09-15 실측: 플래그 없이는 신호 센 핫스팟에 붙어 dev1과 같은 망이 됨).
@@ -807,20 +815,24 @@ void loop() {
   if (earHeard) { earHeard = false; recordAndPublish(true); }
 
   if (digitalRead(BTN) == LOW) {
-    if (playing || ringAvail() > 0) {                            // 말하는 중에 눌렀다: 그 말을 끊는다 (남은 청크는 버린다)
+    if (playing || ringAvail() > 0) {                            // 말하는 중에 눌렀다: 그 말을 끊기만 한다 (남은 청크는 버린다). 대기는 건드리지 않는다
       if (!gotLast && rxClip >= 0) droppingClip = rxClip;
       rw = rr = 0; playing = false; gotLast = false; inUnderrun = false; awaitingSince = 0;
       hush(32); logf("탭 → 재생 끊음\n");
-    }
-    uint32_t t0 = millis();                                      // 짧게 = 녹음, 1초 길게 = 대화 모드 켜고 끄기
-    while (digitalRead(BTN) == LOW && millis() - t0 < 1000) { faceTick(); delay(10); }
-    earClose();
-    if (digitalRead(BTN) == LOW) {
-      talkSet(!talkOn, "버튼");
-      while (digitalRead(BTN) == LOW) delay(10);
+      while (digitalRead(BTN) == LOW) { faceTick(); delay(10); }
       delay(120); btnEdge = false;
+      idleLed(); face(F_IDLE); earHoldUntil = millis() + EAR_HOLD_MS; WiFi.setSleep(true);
     } else {
-      recordAndPublish(false);
+      uint32_t t0 = millis();                                    // 짧게 = 대기와 깨어 있기를 오간다, 1초 길게 = 깨우지 않고 한마디만 녹음
+      while (digitalRead(BTN) == LOW && millis() - t0 < 1000) { faceTick(); delay(10); }
+      earClose();
+      if (digitalRead(BTN) == LOW) {
+        led(0,40,0);                                             // 초록이 켜지면 손을 떼고 말한다
+        recordAndPublish(false);                                 // 손을 뗄 때부터 녹음한다
+      } else {
+        talkSet(!talkOn, "버튼");
+        delay(120); btnEdge = false;
+      }
     }
   }
   if (!playing) delay(10);                      // 재생 중엔 지연 없이 돌기

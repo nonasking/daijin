@@ -2,6 +2,7 @@
 """The local thinking engine, the engine fallback chain and the rule-based command fast path.
 No model, no broker: the model endpoint and the tools are stand-ins."""
 import json, os, sys, tempfile, unittest
+os.environ.setdefault("DAIJIN_DEFAULT_MIND", "aster")   # these tests were written with Aster taking the lines by default; TestDaijinByDefault covers the other setting
 
 VOICE_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
 sys.path.insert(0, VOICE_DIR)

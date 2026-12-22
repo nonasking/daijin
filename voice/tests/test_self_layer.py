@@ -3,6 +3,7 @@
 
 Every test uses a throwaway SQLite file. No broker, no model, no audio."""
 import json, os, pathlib, sys, tempfile, time, types, unittest
+os.environ.setdefault("DAIJIN_DEFAULT_MIND", "aster")   # these tests were written with Aster taking the lines by default; TestDaijinByDefault covers the other setting
 
 VOICE_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
 sys.path.insert(0, VOICE_DIR)
@@ -746,6 +747,21 @@ class TestTalkMode(DbCase):
         dm.handle_clip(self.c, b"\0" * 64000)                                                 # with the button it still asks
         self.assertEqual(self.said, ["잘 못 들었어, 다시 말해줄래?"])
 
+    def test_a_button_clip_with_no_speech_at_all_is_dropped_before_recognition(self):
+        self.heard = "다이진, 1번 모터 돌려 줘. 1번 모터 돌려 줘."                               # what recognition made of noise (2026-12-14)
+        hearing.speech = lambda pcm: (0.0, None)
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual((self.said, self.asked), ([], [])); self.assertEqual(len(self._no_reply()), 1)
+        self.assertNotIn(dm.T_CMD, [t for t, _ in self.c.out])                                # the assistant was not called, the eyes do not turn square
+        self.assertIsNone(selfdb.last_voice_ts())                                             # and it is not remembered as talk
+
+    def test_a_short_word_said_with_the_button_is_still_heard(self):
+        self.heard = "응"
+        hearing.speech = lambda pcm: (0.2, None)                                              # under the talk-mode floor, but not nothing
+        orig = hearing.score; hearing.score = lambda voiced: None; self.addCleanup(setattr, hearing, "score", orig)   # no voice model in this test
+        dm.handle_clip(self.c, b"\0" * 64000)
+        self.assertEqual(self.asked, ["응"])
+
     def test_voice_turns_it_on_and_off_and_only_when_that_changes_something(self):
         self.heard = "얘기 좀 하자"
         dm.handle_clip(self.c, b"\0" * 64000)
@@ -798,7 +814,7 @@ class TestTwoMinds(DbCase):
             orig = getattr(mod, name); setattr(mod, name, fn); self.addCleanup(setattr, mod, name, orig)
         self.score = None
         self.c = FakeClient()
-        self.addCleanup(dm._mind.update, now=dm.ASTER, at=0.0); dm._mind.update(now=dm.ASTER, at=0.0)
+        self.addCleanup(dm._mind.update, now=None, at=0.0, by="home"); dm._mind.update(now=None, at=0.0, by="home")
 
     def test_the_turn_is_handed_over_only_by_a_request(self):
         for s, who in (("다이진으로 바꿔 줘", dm.DAIJIN), ("다이진 바꿔줘.", dm.DAIJIN), ("다이징으로 전환해 줘", dm.DAIJIN), ("이제 아스타로 바꿔", dm.ASTER),
@@ -1062,6 +1078,79 @@ class TestTwoMinds(DbCase):
 
 import remember              # noqa: E402
 
+
+class TestDaijinByDefault(TestTwoMinds):
+    """The other setting (the default since 2026-12-22): the assistant takes the lines, the body sleeps until its button wakes it."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["DAIJIN_DEFAULT_MIND"] = "daijin"; self.addCleanup(os.environ.__setitem__, "DAIJIN_DEFAULT_MIND", "aster")
+        self.addCleanup(dm._body.update, device=None, device_ts=0); self.addCleanup(dm._awake_seen.update, v=None)
+        dm._body.update(device=None, device_ts=0); dm._awake_seen.update(v=None)
+
+    def _status(self, **kw):
+        dm.note_status(dm.T_DEV_STATUS, json.dumps({"online": True, "ts": int(time.time()), **kw})); dm.note_awake(self.c)
+
+    def _mind_msgs(self):
+        return [p for t, p in self.c.out if t == dm.T_CMD and str(p).startswith("mind:")]
+
+    # the inherited tests describe the setting where Aster is the default: they are not this class's
+    for _n in [n for n in dir(TestTwoMinds) if n.startswith("test_")]:
+        locals()[_n] = None
+    del _n
+
+    def test_a_plain_line_goes_to_the_assistant_and_the_prompt_says_so(self):
+        self.assertEqual(dm.mind_now(), dm.DAIJIN)
+        self.heard = "불 좀 꺼 줘"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)
+        self.assertEqual((self.daijin_heard, self.aster_heard), (["불 좀 꺼 줘"], []))
+        self.assertIn((dm.T_CMD, "mind:daijin"), self.c.out)
+        self.assertIn("평소에는 네가 말을 받아", dm.sys_prompt(dm.DAIJIN)); self.assertNotIn("불렸을 때만", dm.sys_prompt(dm.DAIJIN))
+        self.assertEqual(dm.sys_prompt(dm.ASTER), dm.ASTER_SYS)                                 # Aster's prompt is left as it was
+
+    def test_aster_takes_over_when_asked_and_keeps_the_turn_while_the_body_is_awake(self):
+        self._status(talk=True)
+        self.heard = "아스타로 바꿔 줘"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)
+        self.assertEqual(dm.mind_now(), dm.ASTER); self.assertEqual(len(self.aster_heard), 1)
+        dm._mind["at"] -= dm.MIND_HOLD_S * 3
+        dm.mind_expire(self.c); self.assertEqual(dm.mind_now(), dm.ASTER)                       # handed over by the person: quiet does not end it
+        self.heard = "오늘 뭐 했어"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)
+        self.assertEqual(len(self.aster_heard), 2); self.assertEqual(self.daijin_heard, [])
+        self.heard = "다이진으로 바꿔 줘"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)
+        self.assertEqual(dm.mind_now(), dm.DAIJIN)
+
+    def test_going_to_standby_gives_the_turn_back_and_waking_tells_the_device_whose_eyes(self):
+        self._status(talk=True)
+        dm.set_mind(self.c, dm.ASTER, "test"); self.c.out.clear()
+        self._status(talk=True); self.assertEqual(self._mind_msgs(), [])                        # no change, nothing said
+        self._status(talk=False)
+        self.assertEqual(dm.mind_now(), dm.DAIJIN); self.assertEqual(self._mind_msgs(), ["mind:daijin"])
+        self.c.out.clear()
+        self._status(talk=False); self.assertEqual(self._mind_msgs(), [])                       # the minute-by-minute report in standby changes nothing
+        self._status(talk=True)
+        self.assertEqual(self._mind_msgs(), ["mind:daijin"])                                    # awake: the eyes are set again
+
+    def test_when_aster_spoke_first_the_one_who_wakes_it_soon_answers_aster(self):
+        self._status(talk=False)
+        dm.handle_say(self.c, "오늘은 아직 얘기를 못 했네.")
+        self.assertEqual(dm.mind_now(), dm.ASTER)
+        self._status(talk=True)                                                                 # the button, within the hold
+        self.assertEqual(dm.mind_now(), dm.ASTER); self.assertEqual(self._mind_msgs()[-1], "mind:aster")
+        self.heard = "응, 좀 바빴어"
+        dm.handle_clip(self.c, b"\0" * 64000, ear=True)
+        self.assertEqual(len(self.aster_heard), 1)
+        dm._mind["at"] -= dm.MIND_HOLD_S + 5                                                    # then nobody says anything for a while
+        dm.mind_expire(self.c); self.assertEqual(dm.mind_now(), dm.DAIJIN)
+
+    def test_what_aster_said_into_a_sleeping_body_is_not_waited_on_forever(self):
+        self._status(talk=False)
+        dm.handle_say(self.c, "오늘은 아직 얘기를 못 했네.")
+        dm._mind["at"] -= dm.MIND_HOLD_S + 5
+        self._status(talk=True)                                                                 # woken long after
+        self.assertEqual(dm.mind_now(), dm.DAIJIN); self.assertEqual(self._mind_msgs()[-1], "mind:daijin")
 
 class TestRemember(DbCase):
     """Before sleep: what stayed. Scenes in daijin's own voice under themes under a period, and a diary. Nothing invented."""

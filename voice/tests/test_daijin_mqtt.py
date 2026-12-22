@@ -18,6 +18,7 @@ Run:  python3 -m unittest discover -s voice/tests   (from the repo root)
 import json
 import math
 import os
+os.environ.setdefault("DAIJIN_DEFAULT_MIND", "aster")   # these tests were written with Aster taking the lines by default; TestDaijinByDefault covers the other setting
 import pathlib
 import sys
 import time

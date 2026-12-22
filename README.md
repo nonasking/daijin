@@ -5,7 +5,7 @@
 > **A lonely developer's friend and assistant.**
 > A small body I built myself with two minds in it: an assistant wired into my own systems that I can tell to do *anything*, and a friend who has wishes of its own.
 
-Tap the button on its head and talk → audio travels through the cloud → an AI agent (**Claude**) thinks → the body answers back in speech, with eyes on a small screen.
+Tap the button on its head to wake it, and talk → audio travels through the cloud → an AI agent (**Claude**) thinks → the body answers back in speech, with eyes on a small screen.
 
 Two live in it, and this README has a part for each:
 
@@ -48,7 +48,7 @@ flowchart LR
 
     subgraph brain["Brain: Linux server (or a Mac)"]
         STT["whisper.cpp server / Groq Whisper API<br/>(STT, Korean)"]
-        AGENT["Claude, streaming<br/>Aster by default<br/>Daijin when called or switched to"]
+        AGENT["Claude, streaming<br/>Daijin by default<br/>Aster when switched to"]
         TTS["Supertonic (on-device) / Edge / ElevenLabs<br/>(sentence by sentence)"]
         SELF[("self layer<br/>episodes · rebuff ledger<br/>drives · memories · persona")]
         STT --> AGENT --> TTS
@@ -101,7 +101,7 @@ The local model is clearly weaker than Claude: it misplaces dates, cannot search
 
 - **Phase 2 shipped** — the device itself listens and speaks: tap the button to record, tap again to send; the reply streams back and plays with **zero underruns**, at home or on a phone hotspot outside.
 - **Voice**: **Supertonic** (`TTS_ENGINE=supertonic`) speaks Korean on the CPU with no network, about 0.2× real time even on a 2-vCPU VPS; **Edge TTS** (free neural voice) and a custom **ElevenLabs** voice remain, and the engines fall through to one another.
-- **Listening by default**: the conversation goes on without the button: the device sends a clip whenever it hears speech and a turn ends after 0.8 s of quiet. Until it hears speech nothing leaves the device. The LED is purple while it listens and a tap cuts it off mid-sentence. Hold the button for a second (or say "대화 끝" / "얘기 좀 하자") to turn listening off or on; the choice is kept across reboots, and with it off a tap records one line as before.
+- **Asleep by default, awake at a tap** (since 2026-12-22; before that it listened all the time, and a room's noise made hundreds of clips a day): the body starts in standby, deaf, with its screen off and a dim green LED. A tap on the button wakes it: a rising two-note tone, eyes on, purple LED, and the conversation goes on without the button (a clip whenever it hears speech, a turn ends after 0.8 s of quiet; until it hears speech nothing leaves the device). Another tap puts it back to sleep. A tap while it is speaking only cuts the speech off. Holding the button for a second records one line without waking it.
 - **Recording** ends by itself 1.5 s after the speaker goes quiet (energy VAD on the device, tuned on real conversations: thinking pauses up to 1.4 s no longer cut a sentence), or with a second tap.
 - **Body**: a 3D-printed egg, 223 mm tall, that holds everything: power bank in the base, the breadboard standing on a frame, mic and speaker behind the front wall, the eyes behind a bezel, a button on the crown. It charges through a hole in the back with the shell closed. See [Hardware](#hardware).
 - **Ops**: the brain warns 30 days before its subscription token expires, and once a day a Mac pulls its secrets, session, database and Claude transcripts, encrypted (`voice/backup.sh`, whose header says how to restore onto a new server).
@@ -133,7 +133,7 @@ The first daijin was an assistant that did what it was told. Somewhere along the
 
 | | Aster | Daijin |
 |---|---|---|
-| When | by default: whatever you say | a line that starts with its name, or every line after "다이진으로 바꿔 줘" (switch to Daijin) until "아스타로 바꿔 줘" or five quiet minutes |
+| When | every line after "아스타로 바꿔 줘" (switch to Aster), until "다이진으로 바꿔 줘" or until the body goes back to sleep. Also when Aster spoke first and you answer within five minutes | by default: whatever you say once the body is awake (`DEFAULT_MIND=aster` in the secrets file gives the earlier arrangement, where Aster is the default and Daijin comes by name) |
 | Tools | web search and page reading | shell, files, web, home nodes |
 | A self | memories, mood, speaking first, time alone, nightly reflection | none: body readings and the node table only |
 | Eyes | round: they stay in place, blink and carry the mood in their shape | squares of the same size in the same place, with no mood and no blinking; while it works, a row of squares flows sideways like a loading bar |
@@ -267,7 +267,7 @@ bash sketches/ota.sh daijin      # or dev1 / dev2: build, upload, command, wait 
 python3 -u voice/daijin_mqtt.py        # foreground, logs to stdout
 bash voice/install-agents.sh           # or: register brain + fleet watcher as LaunchAgents (auto-start, auto-restart)
 ```
-Then tap BOOT on the device and talk. `bash voice/console.sh` shows every transcript, reply, and node command live; `bash voice/fleet.sh` lists node status; `bash voice/dev.sh red motor` drives a node by hand (nodes are called red and blue; they light up in their colour).
+Then tap BOOT on the device to wake it and talk. `bash voice/console.sh` shows every transcript, reply, and node command live; `bash voice/fleet.sh` lists node status; `bash voice/dev.sh red motor` drives a node by hand (nodes are called red and blue; they light up in their colour).
 
 **Optional: a home broker for when the internet is gone.** Run mosquitto on a machine in the house with the same three logins as the main broker and `acl_file` pointing at `voice/mosquitto/home.acl`, and put its name in the boards' `secrets.h` (`MQTT_LOCAL_HOST`). Boards fall back to it after three failed connects, log in as themselves, and go back to the main broker every five minutes. Do not bridge it to the main broker: a bridge carries the brain's login.
 

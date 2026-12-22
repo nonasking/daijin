@@ -86,12 +86,26 @@ def assistant_called(text):
     return bool(_CALL.match(text or ""))
 
 # 차례 바꾸기 (2026-12-10, 사람의 결정). "다이진으로 바꿔 줘"라고 하면 그때부터 비서가 받고, "아스타로 바꿔 줘"라고 하면 아스타가 다시 받는다.
-# 이름으로 한마디만 시키는 것("다이진, 불 꺼 줘")은 그대로 있다. 기본은 아스타다: 브레인이 다시 뜨면 아스타이고,
-# 비서의 차례는 MIND_HOLD_S 동안 비서와 오간 말이 없으면 스스로 끝난다 (셸과 기기를 쥔 쪽이 잊힌 채로 계속 듣고 있지 않게).
+# 이름으로 한마디만 시키는 것("다이진, 불 꺼 줘")은 그대로 있다.
+# 기본은 비서 다이진이다 (2026-12-22, 사람의 결정. secrets 의 DEFAULT_MIND=aster 로 예전처럼 돌린다): 브레인이 다시 뜨거나
+# 몸이 대기(잠)로 들어가면 기본으로 돌아간다. 몸은 평소에 대기이고 사람이 버튼으로 깨운다: 잊힌 채로 듣고 있는 일은 그쪽에서 막는다.
+# 기본이 아닌 쪽의 차례가 언제 스스로 끝나는가 (mind_expire):
+#   기본이 아스타일 때 비서의 차례: MIND_HOLD_S 동안 오간 말이 없으면 (예전 규칙. 셸과 기기를 쥔 쪽이 잊힌 채로 듣고 있지 않게)
+#   기본이 비서일 때 아스타의 차례: 사람이 넘겨준 것이면 끝나지 않는다 (대기나 "다이진으로 바꿔 줘"까지). 아스타가 먼저 말을 걸어서
+#   넘어간 것이면 MIND_HOLD_S 동안 답이 없을 때 돌아간다. 몸이 대기인 동안에는 어느 쪽이든 MIND_HOLD_S 로 돌아간다.
 # 시키는 말만 듣는다: "바꿔 줘", "바꿔", "전환해 줘", "넘겨 줘". "바꿀까", "바꾸길 잘했어", "바꿔서" 같은 이야기는 아니다.
 _SWITCH = re.compile(r"(다이진|다이징|대이진|아스타|아스터)\s*(?:으로|로|한테|에게)?\s*(?:좀\s*)?(?:바꿔|전환해|전환|넘겨)(?:\s*(?:줘|줄래|주세요|줘요|봐|라))?(?=[\s.!?~,]|$)")
 MIND_HOLD_S = 300
-_mind = {"now": ASTER, "at": 0.0}
+_mind = {"now": None, "at": 0.0, "by": "home"}             # now 가 None 이면 기본. by: 누가 넘겼나 ("person" | "self" 아스타가 먼저 말을 걸어서 | "home")
+
+def home_mind():
+    """평소에 말을 받는 쪽. secrets 의 DEFAULT_MIND (aster | daijin), 없으면 비서 다이진."""
+    return ASTER if (sec("DEFAULT_MIND") or "").strip().lower() == "aster" else DAIJIN
+
+def device_awake():
+    """몸이 깨어서 듣고 있나 (status 의 talk). 꺼져 있거나 대기면 False. 상태를 한 번도 못 들었으면 깨어 있다고 본다."""
+    d = _body["device"]
+    return True if d is None else bool(d.get("online") is not False and d.get("talk"))
 
 def switch_from_text(text):
     """사람 말에서 차례를 누구에게 넘기라는 뜻을 읽는다: DAIJIN | ASTER | None."""
@@ -99,21 +113,43 @@ def switch_from_text(text):
     return None if not m else (ASTER if m.group(1).startswith("아스") else DAIJIN)
 
 def mind_now():
-    return _mind["now"]
+    return _mind["now"] or home_mind()
 
-def set_mind(client, mind, how):
+def set_mind(client, mind, how, by="person"):
     """차례를 바꾸고 기기에 알린다 (눈 모양이 바뀐다). 같은 쪽이면 시각만 새로 적는다."""
-    changed = _mind["now"] != mind
+    changed = mind_now() != mind
     _mind["now"], _mind["at"] = mind, time.monotonic()
+    if changed or by == "home": _mind["by"] = by           # 같은 쪽을 다시 알릴 때는 누가 넘겼는지를 덮어쓰지 않는다
     client.publish(T_CMD, f"mind:{mind}", qos=1)
     if changed:
         print(f"  🔁 차례: {'비서 다이진' if mind == DAIJIN else '아스타'} ({how})")
     return changed
 
 def mind_expire(client):
-    """비서의 차례가 조용히 MIND_HOLD_S 를 넘겼으면 아스타에게 돌려준다. heartbeat 와 말이 들어올 때마다 본다."""
-    if _mind["now"] == DAIJIN and time.monotonic() - _mind["at"] > MIND_HOLD_S:
-        set_mind(client, ASTER, "조용해서")
+    """기본이 아닌 쪽의 차례가 끝날 때가 됐으면 기본에게 돌려준다 (규칙은 위). heartbeat 와 말이 들어올 때마다 본다."""
+    home = home_mind()
+    if mind_now() == home or time.monotonic() - _mind["at"] <= MIND_HOLD_S:
+        return
+    if home == ASTER or _mind["by"] == "self" or not device_awake():
+        set_mind(client, home, "조용해서", by="home")
+
+_awake_seen = {"v": None}
+def note_awake(client):
+    """몸이 대기로 들어가거나 깨어난 것을 status 에서 읽는다. 대기로 가면 차례가 기본으로 돌아가고, 깨어나면 지금 차례를 기기에 다시
+    알린다 (눈 모양). 아스타가 먼저 건 말에 답하려고 깨운 것이면 (MIND_HOLD_S 안) 아스타가 받는다."""
+    if _body["device"] is None:
+        return
+    awake = device_awake()
+    was, _awake_seen["v"] = _awake_seen["v"], awake
+    if was is None or was == awake:
+        return
+    if not awake:
+        print("  💤 몸이 대기로 들어갔다")
+        if mind_now() != home_mind(): set_mind(client, home_mind(), "대기로 들어가서", by="home")
+    else:
+        print("  👀 몸이 깨어났다")
+        mind_expire(client)
+        client.publish(T_CMD, f"mind:{mind_now()}", qos=1)
 # 속도: 모델은 secrets 의 BRAIN_MODEL (기본 claude-sonnet-5-5), 추론 강도는 BRAIN_EFFORT (기본 low: 대화·명령 판단엔 충분하고
 # 첫 토큰이 가장 빠르다. 2026-10-08 맥 실측, 한 글자 답: sonnet-5-5 low 2.6초, haiku-5-5 low 1.7초, sonnet-5 7.7초).
 # 한 턴의 도구 호출 상한은 BRAIN_MAX_TURNS (기본 12: 플릿 조회 + 노드 명령 몇 개면 4~6턴). 폭주하면 여기서 끊긴다.
@@ -295,10 +331,18 @@ def state_block(now=None):
     text = " [지금 상태, 이미 최신이니 다시 조회하지 않아도 돼] " + " | ".join(t for _, _, t in parts)
     return text[:STATE_MAX_CHARS]
 
+_CALLED_ONLY = "평소 대화는 아스타가 하고, 너는 불렸을 때만 그 한마디를 받아. "
+_HOME_DAIJIN = ("평소에는 네가 말을 받아. 사람이 '아스타로 바꿔 줘'라고 하면 그때부터 아스타가 받고, 그동안 오간 말은 네가 듣지 않아. "
+                "몸은 평소에 대기(잠)이고 사람이 머리의 버튼을 눌러 깨운다. ")
+assert _CALLED_ONLY in SYS
+
 def sys_prompt(mind=ASTER):
     """시스템 프롬프트는 이제 고정이다. 턴마다 바뀌는 상태 블록은 with_state() 로 사람의 말 뒤에 붙는다:
-    상주 프로세스는 시스템 프롬프트를 시작할 때 한 번만 받으므로, 매 턴 바뀌는 것은 턴 안에 있어야 한다."""
-    return SYS if mind == DAIJIN else ASTER_SYS
+    상주 프로세스는 시스템 프롬프트를 시작할 때 한 번만 받으므로, 매 턴 바뀌는 것은 턴 안에 있어야 한다.
+    비서의 프롬프트에서 "누가 평소에 받는가" 한 줄만 기본(home_mind)을 따른다. 아스타의 프롬프트는 건드리지 않는다."""
+    if mind != DAIJIN:
+        return ASTER_SYS
+    return SYS.replace(_CALLED_ONLY, _HOME_DAIJIN) if home_mind() == DAIJIN else SYS
 
 # 상태는 사람의 말 뒤에 붙어 세션 이력에 남는다. 매 턴 통째로 붙였더니 2026-11 한 달 220턴에 사람의 말이 1만 자, 상태가 19만 5천 자였고
 # 세션이 5만 7천 토큰에서 30만 5천 토큰으로 불었다 (거의 같은 글의 반복). 게다가 1,000자 상한에 뒤쪽 조각(나에 대한 글, 내가 하기로 한 일,
@@ -1281,7 +1325,7 @@ def on_connect(client, userdata, flags, reason_code, properties):
     client.subscribe(T_DEV_STATUS, qos=0)      # 지금 상태 블록용 (retained 라 접속 즉시 마지막 값이 온다)
     client.subscribe(T_NODE_STATUS, qos=0)
     publish_status(client)                 # 접속 즉시 online (끊겼을 때 남은 will 의 offline 을 덮는다)
-    client.publish(T_CMD, f"mind:{mind_now()}", qos=1)      # 기기의 눈을 지금 차례에 맞춘다 (브레인이 다시 떴으면 아스타)
+    client.publish(T_CMD, f"mind:{mind_now()}", qos=1)      # 기기의 눈을 지금 차례에 맞춘다 (브레인이 다시 떴으면 기본)
 
 SPEECH_RMS = 40    # 16bit PCM 상위창 RMS. 2026-09-18 실측: 실제 발화가 212밖에 안 나와 260은 너무 높았음. 진짜 무음(0~20)만 거른다
 
@@ -1360,6 +1404,14 @@ def handle_clip(client, pcm, ear=False):
             publish_no_reply(client)
             turn.info["dropped"] = "no_speech"; turn.done(client)
             return
+        # 버튼으로 녹음한 클립도 말소리가 하나도 없으면 버린다 (2026-12-15). 잡음만 든 클립에서 음성 인식이 프롬프트 예문을
+        # 섞어 지어낸다: 12-14 밤에 몸을 만지다 눌린 버튼이 "다이진, 1번 모터 돌려 줘"가 되어 비서에게 갔다.
+        # 대화 모드와 달리 문턱은 0 이다: 일부러 누르고 한 짧은 말("응")은 그대로 받는다. 기기는 두 번 깜빡여 못 들었다고 알린다.
+        if not ear and speech_s <= 0:
+            print("  🔇 버튼 녹음에 말소리 없음 → 무시")
+            publish_no_reply(client)
+            turn.info["dropped"] = "no_speech"; turn.done(client)
+            return
         if not hearing.enrolling():                        # 닮음 점수는 음성 인식과 나란히 잰다 (0.2~0.4초): 답을 늦추지 않는다
             box = []
             def _score():
@@ -1432,6 +1484,7 @@ def handle_clip(client, pcm, ear=False):
         refused_call = (" [익혀 둔 목소리와 다른 목소리가 비서 다이진을 불렀어. 비서는 익혀 둔 목소리나 버튼으로 부를 때만 나와서, 이 말은 비서에게 가지 않았어.]")
     if call:
         return handle_assistant(client, user, turn, t0)
+    if user and mind_now() != home_mind(): _mind["at"] = time.monotonic()      # 아스타와 말이 오가는 동안에는 차례가 끝나지 않는다
     client.publish(T_TXT_IN, user)
     # 문장 완성 즉시 TTS→발행 (완전 스트리밍 파이프라인)
     want = talk_from_text(user) if user else None
@@ -1719,7 +1772,7 @@ def handle_say(client, text):
     """daijin/say — 받은 텍스트를 그대로 말한다 (에이전트 미경유, 알림·차임용)"""
     t0 = time.monotonic()
     print(f"\n📢 say: {text}")
-    if mind_now() == DAIJIN: set_mind(client, ASTER, "아스타 쪽에서 말이 나가서")     # 들리는 목소리와 다음 말을 받는 쪽이 같게
+    if mind_now() == DAIJIN: set_mind(client, ASTER, "아스타 쪽에서 말이 나가서", by="self")     # 들리는 목소리와 다음 말을 받는 쪽이 같게
     speak_stream(client, iter([text]), t0, Turn("say", t0))
 
 def handle_ask(client, text):
@@ -1727,7 +1780,7 @@ def handle_ask(client, text):
     세션 고정을 그대로 타므로 대화 맥락·기억도 이어진다 (보고·능동 알림용)"""
     t0 = time.monotonic()
     print(f"\n📨 ask: {text}")
-    if mind_now() == DAIJIN: set_mind(client, ASTER, "아스타가 먼저 말을 걸어서")
+    if mind_now() == DAIJIN: set_mind(client, ASTER, "아스타가 먼저 말을 걸어서", by="self")
     client.publish(T_TXT_IN, f"[ask] {text}")
     if intercepted(client, text, "ask", t0):
         return
@@ -1852,6 +1905,7 @@ def on_message(client, userdata, msg):
         return
     if msg.topic == T_DEV_STATUS or msg.topic.startswith("daijin/dev/"):
         note_status(msg.topic, msg.payload)
+        if msg.topic == T_DEV_STATUS: note_awake(client)
         return
     if msg.topic != T_AUDIO_IN:
         return
